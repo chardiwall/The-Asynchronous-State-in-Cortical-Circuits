@@ -17,7 +17,8 @@ Produces three PNGs in `--out` (default `results/fig2/`):
 
 By default runs at the config's short `dev` settings (network sizes up to N=1024;
 panel C/G additionally floor n_tau at 1000 -- see `_sweep_panel_c` -- for a readable
-correlation-vs-N trend): roughly 30s total. Pass `--full` for the paper-exact settings
+correlation-vs-N trend): roughly 60-70s total (the participation-ratio eigendecomposition
+at the largest N is the bulk of that). Pass `--full` for the paper-exact settings
 (N up to 8192, n_tau=200,000, 50 repeats/point) -- this is *not* feasible to actually
 complete in this repo's plain-NumPy backend (see README "Implementation backend"): at
 N=8192 alone that's ~5*10^11 elementary updates. `--full` is provided for parameter
@@ -35,6 +36,22 @@ Known gaps vs. the full paper figure (documented here rather than silently skipp
     larger addition than fits this pass.
   - Fig. 2E (current-component cross-correlograms, EI-lag analysis) is not
     reproduced at all -- same reason, plus it needs lagged-sampling current traces.
+
+`--reservoir` replaces the input pathway (X->E, X->I) with a dense, ESN-style
+`W_in`-equivalent (every X neuron connects to every E/I neuron) instead of the
+paper's own sparse (p=0.2), population-structured input projection -- the recurrent
+E-E/E-I/I-E/I-I network is completely untouched (same connectivity probability, same
+weights, same neuron dynamics). Per-synapse input weight is rescaled so the
+*aggregate* expected input drive per neuron is unchanged; see
+`asyncstate.models.fig2_binary_network.build_connectivity`'s docstring and the plan
+doc for the full rationale (short version: dense input wiring means every neuron
+shares 100% of its input instead of 20%, which is the single most
+input-correlation-adversarial condition this framework can construct while leaving
+the paper's own decorrelation mechanism untouched -- see also
+`scripts/explain_reservoir.py` for a detailed, side-by-side walkthrough).
+Output filenames get a `_reservoir` suffix so running the script once with and once
+without the flag (into the same `--out`) leaves both sets of PNGs side by side for
+direct comparison.
 """
 from __future__ import annotations
 
@@ -49,11 +66,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml
 
-from asyncstate.metrics import correlation
+from asyncstate.metrics import correlation, dimensionality
 from asyncstate.models import fig2_binary_network as model
 
 
-def _load_config(path: Path, use_full: bool, seed: int | None) -> dict:
+def _load_config(path: Path, use_full: bool, seed: int | None, reservoir: bool) -> dict:
     """Load the YAML config and normalize the dev/full split (network sizes,
     n_tau, repeat count) into flat values the sweep functions below use directly --
     mirrors `run_fig1.py`'s `simulation.{dev,full}.length_s` normalization."""
@@ -67,6 +84,7 @@ def _load_config(path: Path, use_full: bool, seed: int | None) -> dict:
             "N_values": raw["network_sizes"][key]["N"],
             "n_tau": sim[key]["n_tau"],
             "n_repeats": sim[key].get("n_repeats", sim[key].get("n_repeats_fig2c", 1)),
+            "input_p": 1.0 if reservoir else None,
         },
     }
     return config
@@ -130,23 +148,34 @@ def _sweep_panel_c(config: dict, rng: np.random.Generator) -> tuple[np.ndarray, 
     # a full paper-length run; `--full`'s n_tau (200,000) is unaffected by this floor.
     n_tau = max(config["_run"]["n_tau"], 1000)
     n_repeats = config["_run"]["n_repeats"]
+    input_p = config["_run"]["input_p"]
 
     r_values, c_values = [], []
-    print(f"Panel C: correlation vs. N (n_tau={n_tau}, {n_repeats} repeat(s)/point)")
+    mode = "reservoir (dense input)" if input_p is not None else "default"
+    print(f"Panel C [{mode}]: correlation vs. N (n_tau={n_tau}, {n_repeats} repeat(s)/point)")
+    pr_at_largest_N = None
     for N in N_values:
         r_reps, c_reps = [], []
         for _ in range(n_repeats):
-            result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous")
+            result = model.simulate(
+                N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous", input_p=input_p
+            )
             r_reps.append(_population_averaged_correlation(result.states_e, rng))
             c_reps.append(_population_averaged_correlation(_current_traces(result, "E", config), rng))
         r_mean, c_mean = float(np.mean(r_reps)), float(np.mean(c_reps))
         r_values.append(r_mean)
         c_values.append(c_mean)
+        if N == N_values[-1]:
+            pr_at_largest_N = dimensionality.participation_ratio(result.states_e)
         print(f"  N={N:5d}   r={r_mean:.4f}   c={c_mean:.4f}")
+    print(
+        f"  participation ratio at N={N_values[-1]}: {pr_at_largest_N:.1f} "
+        f"(out of a max of {N_values[-1]}; higher = less redundant/more reservoir-like)"
+    )
     return np.asarray(N_values, dtype=float), np.asarray(r_values), np.asarray(c_values)
 
 
-def _plot_panel_c(N: np.ndarray, r: np.ndarray, c: np.ndarray, out_path: Path) -> None:
+def _plot_panel_c(N: np.ndarray, r: np.ndarray, c: np.ndarray, out_path: Path, title_suffix: str = "") -> None:
     fig, ax = plt.subplots(figsize=(4.5, 4))
     ax.loglog(N, c, "s-", color="black", mfc="black", label="c (total current)")
     ax.loglog(N, r, "s-", color="black", mfc="white", label="r (firing)")
@@ -161,7 +190,7 @@ def _plot_panel_c(N: np.ndarray, r: np.ndarray, c: np.ndarray, out_path: Path) -
 
     ax.set_xlabel("Network size N")
     ax.set_ylabel("Correlation")
-    ax.set_title("Fig. 2C")
+    ax.set_title(f"Fig. 2C{title_suffix}")
     ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -172,8 +201,10 @@ def _plot_panel_c(N: np.ndarray, r: np.ndarray, c: np.ndarray, out_path: Path) -
 def _plot_panel_g(config: dict, rng: np.random.Generator, out_path: Path, n_pairs: int = 300) -> None:
     N = config["_run"]["N_values"][-1]
     n_tau = max(config["_run"]["n_tau"], 1000)
-    print(f"Panel G: correlation histogram (N={N}, n_tau={n_tau}, {n_pairs} EE pairs)")
-    result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous")
+    input_p = config["_run"]["input_p"]
+    mode = "reservoir (dense input)" if input_p is not None else "default"
+    print(f"Panel G [{mode}]: correlation histogram (N={N}, n_tau={n_tau}, {n_pairs} EE pairs)")
+    result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous", input_p=input_p)
 
     matrix = result.states_e
     n_samples, N_actual = matrix.shape
@@ -204,7 +235,8 @@ def _plot_panel_g(config: dict, rng: np.random.Generator, out_path: Path, n_pair
     ax.axvline(0.0, color="0.7", lw=0.8, zorder=0)
     ax.set_xlabel("Firing correlation r (EE pairs)")
     ax.set_ylabel("Count")
-    ax.set_title(f"Fig. 2G (N={N})")
+    mode_suffix = " [reservoir]" if input_p is not None else ""
+    ax.set_title(f"Fig. 2G (N={N}){mode_suffix}")
     ax.legend(fontsize=8)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -216,11 +248,13 @@ def _plot_panel_d(config: dict, rng: np.random.Generator, out_path: Path) -> Non
     N_values = config["_run"]["N_values"]
     N_small, N_large = N_values[0], N_values[-1]
     n_tau = config["_run"]["n_tau"]
-    print(f"Panel D: population tracking (N={N_small} vs N={N_large}, lagged sampling)")
+    input_p = config["_run"]["input_p"]
+    mode = "reservoir (dense input)" if input_p is not None else "default"
+    print(f"Panel D [{mode}]: population tracking (N={N_small} vs N={N_large}, lagged sampling)")
 
     fig, axes = plt.subplots(2, 1, figsize=(6, 5), sharex=True)
     for ax, N in zip(axes, (N_small, N_large)):
-        result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="lagged")
+        result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="lagged", input_p=input_p)
 
         # discard the first ~1% of samples: the network starts from an all-zero state,
         # and that startup transient dominates the z-score (computed over the whole
@@ -239,7 +273,8 @@ def _plot_panel_d(config: dict, rng: np.random.Generator, out_path: Path) -> Non
         ax.set_ylabel(f"z-score\n(N={N})")
         ax.legend(fontsize=7, loc="upper right")
     axes[-1].set_xlabel(r"time ($\tau$)")
-    axes[0].set_title("Fig. 2D: population activity tracking")
+    mode_suffix = " [reservoir]" if input_p is not None else ""
+    axes[0].set_title(f"Fig. 2D: population activity tracking{mode_suffix}")
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
@@ -255,20 +290,39 @@ def main() -> None:
     )
     parser.add_argument("--out", type=Path, default=Path("results/fig2"))
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--reservoir", action="store_true",
+        help=(
+            "replace the input pathway (X->E, X->I) with a dense, ESN-style W_in "
+            "instead of the paper's sparse structured input projection -- the "
+            "recurrent E/I network is untouched. See module docstring / "
+            "scripts/explain_reservoir.py for details."
+        ),
+    )
     args = parser.parse_args()
 
-    config = _load_config(args.config, use_full=args.full, seed=args.seed)
+    config = _load_config(args.config, use_full=args.full, seed=args.seed, reservoir=args.reservoir)
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(config["simulation"]["seed"])
+    suffix = "_reservoir" if args.reservoir else ""
+    title_suffix = " [reservoir]" if args.reservoir else ""
+
+    if args.reservoir:
+        p = config["architecture"]["p"]
+        print(
+            f"Reservoir mode: input connectivity density {p:g} -> 1.0 "
+            f"(shared-input fraction {p:g} -> 1.0, the maximal/most adversarial "
+            "condition for the decorrelation mechanism -- see module docstring)."
+        )
 
     t_start = time.time()
 
     N, r, c = _sweep_panel_c(config, rng)
-    _plot_panel_c(N, r, c, out_path=args.out / "fig2C_correlation_vs_N.png")
+    _plot_panel_c(N, r, c, out_path=args.out / f"fig2C_correlation_vs_N{suffix}.png", title_suffix=title_suffix)
 
-    _plot_panel_g(config, rng, out_path=args.out / "fig2G_correlation_histogram.png")
+    _plot_panel_g(config, rng, out_path=args.out / f"fig2G_correlation_histogram{suffix}.png")
 
-    _plot_panel_d(config, rng, out_path=args.out / "fig2D_population_tracking.png")
+    _plot_panel_d(config, rng, out_path=args.out / f"fig2D_population_tracking{suffix}.png")
 
     print(f"Done in {time.time() - t_start:.1f}s")
 

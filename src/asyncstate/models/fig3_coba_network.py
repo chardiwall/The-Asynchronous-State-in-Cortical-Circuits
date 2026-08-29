@@ -202,11 +202,28 @@ def _make_projection(
     return {"connected": connected, "g_uS": g_uS, "delay_steps": delay_steps}
 
 
-def build_network(config: dict, rng: np.random.Generator | None = None) -> dict:
+def build_network(
+    config: dict, rng: np.random.Generator | None = None, input_p: float | None = None
+) -> dict:
     """Construct the E/I COBA network: connectivity/conductance/delay matrices for the
     six projections (EE, EI, EX, IE, II, IX) described in the module docstring. Returns
     a plain dict (population sizes + the six projections) rather than a class instance
     -- simplest structure that `simulate`/`simulate_voltage_clamp` need.
+
+    `input_p`, if given, overrides the connection probability used *only* for the
+    external-input projections (`("E","X")`, `("I","X")`) -- e.g. `input_p=1.0` for a
+    dense, ESN-style input pathway (`--reservoir` in `scripts/run_fig3.py`; see the
+    plan doc for the full rationale). The per-synapse mean conductance for those two
+    projections is rescaled by `p / input_p` so the *aggregate* expected input drive
+    per neuron stays the same regardless of `input_p` -- isolating "structure of
+    input wiring" as the only manipulated variable. The recurrent projections
+    (`("E","E")`, `("E","I")`, `("I","E")`, `("I","I")`) are completely unaffected:
+    same connection probability, same conductance distribution, and -- since every
+    projection's random draws are shaped by `(N_post, N_pre)` regardless of the
+    probability/mean they're later compared against or centered on -- the exact same
+    random numbers, so recurrent connectivity/conductances/delays are bit-identical
+    whether or not `input_p` is set (see the `input_p` tests in
+    `tests/test_fig3_coba_network.py`).
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
@@ -226,12 +243,17 @@ def build_network(config: dict, rng: np.random.Generator | None = None) -> dict:
         (("I", "I"), N_I, N_I, syn["g_II_nS"], False),
         (("I", "X"), N_I, N_X, syn["g_IX_nS"], True),
     ]
-    proj = {
-        key: _make_projection(
-            N_post, N_pre, g_bar_nS, syn["g_std_fraction"], p, pre_is_excitatory, delays_cfg, dt, rng
+    proj = {}
+    for key, N_post, N_pre, g_bar_nS, pre_is_excitatory in specs:
+        is_input_projection = key[1] == "X"
+        if is_input_projection and input_p is not None:
+            conn_p = input_p
+            g_bar_nS = g_bar_nS * (p / input_p)
+        else:
+            conn_p = p
+        proj[key] = _make_projection(
+            N_post, N_pre, g_bar_nS, syn["g_std_fraction"], conn_p, pre_is_excitatory, delays_cfg, dt, rng
         )
-        for key, N_post, N_pre, g_bar_nS, pre_is_excitatory in specs
-    }
     return {"proj": proj, "N_E": N_E, "N_I": N_I, "N_X": N_X}
 
 
@@ -239,14 +261,20 @@ def simulate(
     config: dict,
     duration_s: float,
     rng: np.random.Generator | None = None,
+    input_p: float | None = None,
 ) -> Fig3Result:
     """Run the network built by `build_network` for `duration_s` seconds and record
     spikes (Fig. 3A-B panels).
+
+    `input_p` is passed straight through to `build_network` (see its docstring) --
+    `None` (default) reproduces the paper's network exactly; a value like `1.0`
+    builds the `--reservoir` dense-input variant. The neuron/synapse dynamics in
+    `_run_network` below are completely unaffected either way.
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
 
-    net = build_network(config, rng)
+    net = build_network(config, rng, input_p=input_p)
     spikes_e, spikes_i, _ = _run_network(net, config, duration_s, rng, i_app_nA=0.0, spiking_enabled=True)
     return Fig3Result(spikes_e=spikes_e, spikes_i=spikes_i, recorded_v={}, config=config)
 
@@ -385,6 +413,7 @@ def simulate_voltage_clamp(
     i_app_nA: float,
     n_pairs: int,
     rng: np.random.Generator | None = None,
+    input_p: float | None = None,
 ) -> Fig3Result:
     """Fig. 3C-D: inject constant current `i_app_nA` into `n_pairs` cell pairs with the
     spiking mechanism disabled, and record their membrane potentials for the CCG
@@ -396,11 +425,14 @@ def simulate_voltage_clamp(
     from ten different networks") for a downstream CCG analysis
     (`asyncstate.metrics.ccg`) to consume. `spikes_e`/`spikes_i` are empty (the spiking
     mechanism is disabled for this variant).
+
+    `input_p` is passed straight through to `build_network` (see its docstring) for
+    the `--reservoir` dense-input variant; `None` (default) is the paper's network.
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
 
-    net = build_network(config, rng)
+    net = build_network(config, rng, input_p=input_p)
     duration_s = config["voltage_clamp"]["duration_s"]
     _, _, recorded_v = _run_network(net, config, duration_s, rng, i_app_nA=i_app_nA, spiking_enabled=False)
 

@@ -24,6 +24,58 @@ BASE_CONFIG = {
 }
 
 
+def test_input_p_none_matches_omitting_the_argument():
+    config = {**BASE_CONFIG, "population_sizes": {"N_E": 20, "N_I": 5, "N_X": 20}, "connectivity": {"p": 0.2}}
+    rng_a = np.random.default_rng(3)
+    net_a = model.build_network(config, rng_a)
+    rng_b = np.random.default_rng(3)
+    net_b = model.build_network(config, rng_b, input_p=None)
+    for key in net_a["proj"]:
+        assert np.array_equal(net_a["proj"][key]["connected"], net_b["proj"][key]["connected"])
+        assert np.array_equal(net_a["proj"][key]["g_uS"], net_b["proj"][key]["g_uS"])
+
+
+def test_input_p_leaves_recurrent_projections_bit_identical():
+    # --reservoir mode's whole premise is that it doesn't touch E-E/E-I/I-E/I-I;
+    # this checks that guarantee directly, not just by code inspection.
+    config = {**BASE_CONFIG, "population_sizes": {"N_E": 20, "N_I": 5, "N_X": 20}, "connectivity": {"p": 0.2}}
+    rng_default = np.random.default_rng(7)
+    net_default = model.build_network(config, rng_default)
+    rng_reservoir = np.random.default_rng(7)
+    net_reservoir = model.build_network(config, rng_reservoir, input_p=1.0)
+    for key in (("E", "E"), ("E", "I"), ("I", "E"), ("I", "I")):
+        P_default = net_default["proj"][key]
+        P_reservoir = net_reservoir["proj"][key]
+        assert np.array_equal(P_default["connected"], P_reservoir["connected"])
+        assert np.array_equal(P_default["g_uS"], P_reservoir["g_uS"])
+        assert np.array_equal(P_default["delay_steps"], P_reservoir["delay_steps"])
+
+
+def test_input_p_controls_input_connectivity_density():
+    config = {**BASE_CONFIG, "population_sizes": {"N_E": 50, "N_I": 20, "N_X": 50}, "connectivity": {"p": 0.2}}
+    rng = np.random.default_rng(0)
+    net = model.build_network(config, rng, input_p=1.0)
+    assert np.all(net["proj"][("E", "X")]["connected"])
+    assert np.all(net["proj"][("I", "X")]["connected"])
+
+    rng = np.random.default_rng(0)
+    net_sparse = model.build_network(config, rng, input_p=0.2)
+    density = np.mean(net_sparse["proj"][("E", "X")]["connected"])
+    assert density == pytest.approx(0.2, abs=0.05)
+
+
+def test_input_p_rescales_weight_to_preserve_aggregate_input_drive():
+    config = {**BASE_CONFIG, "population_sizes": {"N_E": 2000, "N_I": 500, "N_X": 2000}, "connectivity": {"p": 0.2}}
+    rng_default = np.random.default_rng(1)
+    net_default = model.build_network(config, rng_default)
+    rng_reservoir = np.random.default_rng(2)
+    net_reservoir = model.build_network(config, rng_reservoir, input_p=1.0)
+
+    default_drive = net_default["proj"][("E", "X")]["g_uS"].sum(axis=1).mean()
+    reservoir_drive = net_reservoir["proj"][("E", "X")]["g_uS"].sum(axis=1).mean()
+    assert reservoir_drive == pytest.approx(default_drive, rel=0.1)
+
+
 def test_neuron_with_zero_synaptic_input_relaxes_to_the_leak_potential():
     t, v = model.simulate_single_neuron_no_input(v0_mV=-55.0, duration_ms=200.0, config=BASE_CONFIG)
     assert v[-1] == pytest.approx(BASE_CONFIG["neuron"]["VL_mV"], abs=0.5)

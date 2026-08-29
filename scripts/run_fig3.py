@@ -35,6 +35,42 @@ Known gaps vs. the full paper figure:
     paper's reported near-zero result (SOM: r_bar < 0.001) -- expected, not a bug: the
     paper's own Fig. 2C shows decorrelation strengthening with network size, and dev
     scale is N=100 vs. the paper's N=4000, i.e. 40x less decorrelation to work with.
+
+`--reservoir` replaces the input pathway (X->E, X->I) with a dense, ESN-style W_in
+-equivalent (every X neuron connects to every E/I neuron) instead of the paper's
+sparse (p=0.2), population-structured input projection -- the recurrent E-E/E-I/I-E
+/I-I network and the neuron/synapse dynamics are completely untouched. Per-synapse
+input conductance is rescaled so the *aggregate* expected input drive per neuron is
+unchanged; see `asyncstate.models.fig3_coba_network.build_network`'s docstring and
+the plan doc for the full rationale (short version: dense input wiring means every
+neuron shares 100% of its input instead of 20%, the single most
+input-correlation-adversarial condition this framework can construct while leaving
+the paper's own decorrelation mechanism untouched -- see also
+`scripts/explain_reservoir.py` for a detailed, side-by-side walkthrough). Output
+filenames get a `_reservoir` suffix so running the script once with and once without
+the flag (into the same `--out`) leaves both sets of PNGs side by side.
+
+**Known, diagnosed effect at dev scale**: `--reservoir` at the default dev
+population sizes silences panels A/B entirely (0 spikes). This is not a bug --
+the printed diagnostic explains it: the input-weight rescale preserves the *mean*
+aggregate input drive per neuron, but for i.i.d. per-synapse weights the drive's
+*variance* scales with sum(g_i^2), which falls roughly in proportion to the density
+increase (more, weaker, more-independent synapses average out more tightly around
+the same mean). `DEV_CONDUCTANCE_SCALE` already sits at a delicately-tuned point
+(mean subthreshold drive; spiking only via large fluctuations -- see that
+constant's docstring), so this variance drop alone is enough to silence the dev
+network even though its mean drive is unchanged -- mean and variance cannot both be
+preserved by a single scalar weight rescale when density changes. Panels C-D are
+unaffected by this (the voltage-clamp variant disables spiking network-wide, so
+there is no threshold-crossing dynamic to be fluctuation-starved -- the E-X/I-X
+weight change alone doesn't prevent a sensible passive/subthreshold response) and
+still show comparable CCG magnitudes to the default run. The Fig. 2 binary network
+(`run_fig2.py --reservoir`) does not have this fragility and is the more reliable
+evidence for whether the decorrelation characteristics survive dense input; this
+Fig. 3 finding is best read as "the dev-scale rate calibration hack is fragile to
+this manipulation," not "dense input breaks the spiking network's asynchronous
+state" -- the paper's own, unscaled full-scale parameters may not share this
+fragility, but `--full` is not runnable here to check.
 """
 from __future__ import annotations
 
@@ -49,7 +85,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import yaml
 
-from asyncstate.metrics import activity, correlation
+from asyncstate.metrics import activity, correlation, dimensionality
 from asyncstate.models import fig3_coba_network as model
 
 # See _load_config docstring: found by a small manual (rate vs. scale) search at
@@ -58,7 +94,9 @@ from asyncstate.models import fig3_coba_network as model
 DEV_CONDUCTANCE_SCALE = 7.0
 
 
-def _load_config(path: Path, use_full: bool, seed: int | None) -> tuple[dict, float, int]:
+def _load_config(
+    path: Path, use_full: bool, seed: int | None, reservoir: bool
+) -> tuple[dict, float, int, float | None]:
     """Load the YAML config and normalize the dev/full split (population sizes,
     simulation duration, voltage-clamp duration/pair count/holding-potential grid)
     into the flat shape the model functions expect -- mirrors `run_fig1.py`/
@@ -114,7 +152,8 @@ def _load_config(path: Path, use_full: bool, seed: int | None) -> tuple[dict, fl
         },
         "simulation": {**sim, "seed": seed if seed is not None else sim["seed"]},
     }
-    return config, duration_s, n_pairs
+    input_p = 1.0 if reservoir else None
+    return config, duration_s, n_pairs, input_p
 
 
 def _population_rate_trace(
@@ -135,7 +174,7 @@ def _population_rate_trace(
 
 
 def _plot_panel_a(
-    result: model.Fig3Result, duration_s: float, out_path: Path, max_per_population: int = 60
+    result: model.Fig3Result, duration_s: float, out_path: Path, max_per_population: int = 60, title_suffix: str = ""
 ) -> None:
     n_e, n_i = len(result.spikes_e), len(result.spikes_i)
     e_sorted = sorted(result.spikes_e, key=len, reverse=True)[:max_per_population]
@@ -150,7 +189,7 @@ def _plot_panel_a(
     for row, spikes in enumerate(e_sorted):
         ax.vlines(spikes, offset + row, offset + row + 0.8, color="tab:green", linewidth=0.4)
     ax.set_ylabel("neuron # (sorted by rate)")
-    ax.set_title("Fig. 3A: raster (I red, E green)")
+    ax.set_title(f"Fig. 3A: raster (I red, E green){title_suffix}")
 
     ax = axes[1]
     t_e, rate_e = _population_rate_trace(result.spikes_e, n_e, duration_s)
@@ -168,7 +207,13 @@ def _plot_panel_a(
 
 
 def _plot_panel_b(
-    result: model.Fig3Result, config: dict, duration_s: float, rng: np.random.Generator, out_path: Path, max_pairs: int = 300
+    result: model.Fig3Result,
+    config: dict,
+    duration_s: float,
+    rng: np.random.Generator,
+    out_path: Path,
+    max_pairs: int = 300,
+    title_suffix: str = "",
 ) -> None:
     T_s = config["analysis"]["count_window_T_ms"] / 1000.0
     dt_s = 0.001
@@ -210,6 +255,8 @@ def _plot_panel_b(
         f"  EE spike-count correlation: mean r={corrs.mean():+.4f}  std r={corrs.std():.4f}  "
         f"(n={len(corrs)} pairs, {frac_wide:.0%} with |r|>0.1)"
     )
+    pr = dimensionality.participation_ratio(np.column_stack(activities))
+    print(f"  participation ratio: {pr:.1f} (out of a max of {n_e}; higher = less redundant/more reservoir-like)")
 
     fig, ax = plt.subplots(figsize=(4.5, 4))
     ax.hist(corrs, bins=30, color="0.5", edgecolor="black")
@@ -217,7 +264,7 @@ def _plot_panel_b(
     ax.axvline(0.0, color="0.7", lw=0.8, zorder=0)
     ax.set_xlabel("Spike-count correlation r (EE pairs, T=50 ms)")
     ax.set_ylabel("Count")
-    ax.set_title("Fig. 3B")
+    ax.set_title(f"Fig. 3B{title_suffix}")
     ax.legend(fontsize=8)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -258,7 +305,7 @@ def _average_voltage_ccg(vc_result: model.Fig3Result, dt_ms: float, max_lag_ms: 
 
 
 def _sweep_voltage_clamp(
-    config: dict, rng: np.random.Generator, n_pairs: int
+    config: dict, rng: np.random.Generator, n_pairs: int, input_p: float | None = None
 ) -> tuple[list[float], np.ndarray, dict[float, tuple[np.ndarray, np.ndarray]]]:
     holding_potentials = config["voltage_clamp"]["target_holding_potentials_mV"]
     i_app_grid = model.derive_voltage_clamp_currents(config)
@@ -267,9 +314,12 @@ def _sweep_voltage_clamp(
 
     peak_heights = []
     traces_by_potential: dict[float, tuple[np.ndarray, np.ndarray]] = {}
-    print(f"Panel C-D: voltage-clamp sweep ({len(holding_potentials)} holding potentials, n_pairs={n_pairs})")
+    mode = "reservoir (dense input)" if input_p is not None else "default"
+    print(f"Panel C-D [{mode}]: voltage-clamp sweep ({len(holding_potentials)} holding potentials, n_pairs={n_pairs})")
     for V_target, i_app in zip(holding_potentials, i_app_grid):
-        vc_result = model.simulate_voltage_clamp(config, i_app_nA=float(i_app), n_pairs=n_pairs, rng=rng)
+        vc_result = model.simulate_voltage_clamp(
+            config, i_app_nA=float(i_app), n_pairs=n_pairs, rng=rng, input_p=input_p
+        )
         lags, values = _average_voltage_ccg(vc_result, dt_ms, max_lag_ms)
         peak = float(np.max(np.abs(values)))
         peak_heights.append(peak)
@@ -278,7 +328,9 @@ def _sweep_voltage_clamp(
     return holding_potentials, np.asarray(peak_heights), traces_by_potential
 
 
-def _plot_panel_d(holding_potentials: list[float], peak_heights: np.ndarray, config: dict, out_path: Path) -> None:
+def _plot_panel_d(
+    holding_potentials: list[float], peak_heights: np.ndarray, config: dict, out_path: Path, title_suffix: str = ""
+) -> None:
     fig, ax = plt.subplots(figsize=(4.5, 4))
     ax.plot(holding_potentials, peak_heights, "o-", color="black")
     v_rev_i = config["synapse"]["V_rev_I_mV"]
@@ -289,7 +341,7 @@ def _plot_panel_d(holding_potentials: list[float], peak_heights: np.ndarray, con
     ax.axvline(v_rest, color="0.5", ls=":", lw=1, label=f"rest ({v_rest:.0f} mV)")
     ax.set_xlabel("Holding potential (mV)")
     ax.set_ylabel("Peak |membrane-potential CCG|")
-    ax.set_title("Fig. 3D")
+    ax.set_title(f"Fig. 3D{title_suffix}")
     ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -298,7 +350,7 @@ def _plot_panel_d(holding_potentials: list[float], peak_heights: np.ndarray, con
 
 
 def _plot_panel_c(
-    traces_by_potential: dict[float, tuple[np.ndarray, np.ndarray]], config: dict, out_path: Path
+    traces_by_potential: dict[float, tuple[np.ndarray, np.ndarray]], config: dict, out_path: Path, title_suffix: str = ""
 ) -> None:
     v_rev_i = config["synapse"]["V_rev_I_mV"]
     v_rev_e = config["synapse"]["V_rev_E_mV"]
@@ -321,7 +373,7 @@ def _plot_panel_c(
     ax.axhline(0.0, color="0.7", lw=0.6, zorder=0)
     ax.set_xlabel("Lag (ms)")
     ax.set_ylabel("Membrane-potential CCG")
-    ax.set_title("Fig. 3C")
+    ax.set_title(f"Fig. 3C{title_suffix}")
     ax.legend(fontsize=6.5)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
@@ -338,27 +390,87 @@ def main() -> None:
     )
     parser.add_argument("--out", type=Path, default=Path("results/fig3"))
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--reservoir", action="store_true",
+        help=(
+            "replace the input pathway (X->E, X->I) with a dense, ESN-style W_in "
+            "instead of the paper's sparse structured input projection -- the "
+            "recurrent E/I network and neuron dynamics are untouched. See module "
+            "docstring / scripts/explain_reservoir.py for details."
+        ),
+    )
     args = parser.parse_args()
 
-    config, duration_s, n_pairs = _load_config(args.config, use_full=args.full, seed=args.seed)
+    config, duration_s, n_pairs, input_p = _load_config(
+        args.config, use_full=args.full, seed=args.seed, reservoir=args.reservoir
+    )
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(config["simulation"]["seed"])
+    suffix = "_reservoir" if args.reservoir else ""
+    title_suffix = " [reservoir]" if args.reservoir else ""
+
+    if args.reservoir:
+        p = config["connectivity"]["p"]
+        print(
+            f"Reservoir mode: input connectivity density {p:g} -> 1.0 "
+            f"(shared-input fraction {p:g} -> 1.0, the maximal/most adversarial "
+            "condition for the decorrelation mechanism -- see module docstring)."
+        )
+        # Diagnostic, not used for the actual run: the input-weight rescale in
+        # build_network preserves the *mean* aggregate input drive per neuron when
+        # density changes, but NOT its variance -- for i.i.d. per-synapse weights,
+        # variance scales with sum(g_i^2), which for a fixed mean falls *with* density
+        # (more, weaker synapses -> more averaging -> smaller fluctuations). At dev
+        # scale, where DEV_CONDUCTANCE_SCALE already sits at a delicately-tuned point
+        # (mean subthreshold drive, spiking only via large fluctuations -- see that
+        # constant's docstring), this variance drop can be enough to silence the
+        # network even though the mean drive is unchanged. Printed explicitly so a
+        # near-zero rate below isn't mysterious.
+        diag_rng = np.random.default_rng(0)
+        net_default = model.build_network(config, diag_rng, input_p=None)
+        diag_rng = np.random.default_rng(0)
+        net_reservoir = model.build_network(config, diag_rng, input_p=input_p)
+        g_default = net_default["proj"][("E", "X")]["g_uS"]
+        g_reservoir = net_reservoir["proj"][("E", "X")]["g_uS"]
+        print(
+            f"  input drive to E cells -- mean(sum): default={g_default.sum(axis=1).mean():.4f}  "
+            f"reservoir={g_reservoir.sum(axis=1).mean():.4f}  (should match: mean drive preserved)"
+        )
+        print(
+            f"  input drive to E cells -- mean(sum of squares, sets fluctuation size): "
+            f"default={(g_default**2).sum(axis=1).mean():.5f}  reservoir={(g_reservoir**2).sum(axis=1).mean():.5f}  "
+            f"(will NOT match -- expect roughly a {p:g}x reduction; if the run below shows "
+            f"near-zero rates, this is why)"
+        )
 
     t_start = time.time()
 
     pop = config["population_sizes"]
-    print(f"Panel A-B: network simulation (N_E={pop['N_E']}, N_I={pop['N_I']}, N_X={pop['N_X']}, duration={duration_s}s)")
-    result = model.simulate(config, duration_s=duration_s, rng=rng)
+    mode = "reservoir (dense input)" if input_p is not None else "default"
+    print(
+        f"Panel A-B [{mode}]: network simulation "
+        f"(N_E={pop['N_E']}, N_I={pop['N_I']}, N_X={pop['N_X']}, duration={duration_s}s)"
+    )
+    result = model.simulate(config, duration_s=duration_s, rng=rng, input_p=input_p)
     rate_e = float(np.mean([len(s) for s in result.spikes_e])) / duration_s
     rate_i = float(np.mean([len(s) for s in result.spikes_i])) / duration_s
     print(f"  mean rate: E={rate_e:.2f} spk/s (paper: ~1), I={rate_i:.2f} spk/s (paper: ~3.6)")
 
-    _plot_panel_a(result, duration_s, out_path=args.out / "fig3A_raster_and_rates.png")
-    _plot_panel_b(result, config, duration_s, rng, out_path=args.out / "fig3B_correlation_histogram.png")
+    _plot_panel_a(result, duration_s, out_path=args.out / f"fig3A_raster_and_rates{suffix}.png", title_suffix=title_suffix)
+    _plot_panel_b(
+        result, config, duration_s, rng,
+        out_path=args.out / f"fig3B_correlation_histogram{suffix}.png", title_suffix=title_suffix,
+    )
 
-    holding_potentials, peak_heights, traces_by_potential = _sweep_voltage_clamp(config, rng, n_pairs)
-    _plot_panel_d(holding_potentials, peak_heights, config, out_path=args.out / "fig3D_ccg_peak_vs_holding_potential.png")
-    _plot_panel_c(traces_by_potential, config, out_path=args.out / "fig3C_membrane_ccg_examples.png")
+    holding_potentials, peak_heights, traces_by_potential = _sweep_voltage_clamp(config, rng, n_pairs, input_p=input_p)
+    _plot_panel_d(
+        holding_potentials, peak_heights, config,
+        out_path=args.out / f"fig3D_ccg_peak_vs_holding_potential{suffix}.png", title_suffix=title_suffix,
+    )
+    _plot_panel_c(
+        traces_by_potential, config,
+        out_path=args.out / f"fig3C_membrane_ccg_examples{suffix}.png", title_suffix=title_suffix,
+    )
 
     print(f"Done in {time.time() - t_start:.1f}s")
 

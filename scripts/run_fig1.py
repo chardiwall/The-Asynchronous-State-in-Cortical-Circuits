@@ -235,7 +235,19 @@ def main() -> None:
     )
     parser.add_argument("--out", type=Path, default=Path("results/fig1"))
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--reservoir", action="store_true",
+        help="not applicable to Fig. 1 -- there is no recurrent network here to replace (see scripts/run_fig2.py/run_fig3.py)",
+    )
     args = parser.parse_args()
+
+    if args.reservoir:
+        raise SystemExit(
+            "--reservoir is not applicable to run_fig1.py: the Fig. 1 model is a "
+            "feed-forward pair of neurons with no recurrent network to replace with "
+            "a reservoir. Use --reservoir with run_fig2.py or run_fig3.py instead, "
+            "which have an actual recurrent E/I network."
+        )
 
     config = _load_config(args.config, use_full=args.full, seed=args.seed)
     args.out.mkdir(parents=True, exist_ok=True)

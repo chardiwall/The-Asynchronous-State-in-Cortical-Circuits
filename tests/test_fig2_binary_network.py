@@ -13,6 +13,58 @@ BASE_CONFIG = {
 }
 
 
+def test_input_p_none_matches_omitting_the_argument():
+    # default behavior must be exactly preserved when input_p is not passed at all
+    # vs. explicitly passed as None (the two should be indistinguishable call sites).
+    N = 16
+    rng_a = np.random.default_rng(3)
+    J_a = model.build_connectivity(N, BASE_CONFIG, rng_a)
+    rng_b = np.random.default_rng(3)
+    J_b = model.build_connectivity(N, BASE_CONFIG, rng_b, input_p=None)
+    for key in J_a:
+        assert np.array_equal(J_a[key], J_b[key])
+
+
+def test_input_p_leaves_recurrent_connectivity_and_weights_bit_identical():
+    # --reservoir mode's whole premise is that it doesn't touch E-E/E-I/I-E/I-I;
+    # this checks that guarantee directly, not just by code inspection.
+    N = 32
+    rng_default = np.random.default_rng(7)
+    J_default = model.build_connectivity(N, BASE_CONFIG, rng_default)
+    rng_reservoir = np.random.default_rng(7)
+    J_reservoir = model.build_connectivity(N, BASE_CONFIG, rng_reservoir, input_p=1.0)
+    for key in (("E", "E"), ("E", "I"), ("I", "E"), ("I", "I")):
+        assert np.array_equal(J_default[key], J_reservoir[key])
+
+
+def test_input_p_controls_input_connectivity_density():
+    N = 200
+    rng = np.random.default_rng(0)
+    J_dense = model.build_connectivity(N, BASE_CONFIG, rng, input_p=1.0)
+    assert np.all(J_dense[("E", "X")] != 0.0)
+    assert np.all(J_dense[("I", "X")] != 0.0)
+
+    rng = np.random.default_rng(0)
+    J_sparse = model.build_connectivity(N, BASE_CONFIG, rng, input_p=0.2)
+    density = np.mean(J_sparse[("E", "X")] != 0.0)
+    assert density == pytest.approx(0.2, abs=0.05)
+
+
+def test_input_p_rescales_weight_to_preserve_aggregate_input_drive():
+    # E[row sum] = N * connection_prob * weight; should match between a dense
+    # reservoir-style input pathway and the default sparse one, up to sampling
+    # noise (the default case's per-row connection count is itself random).
+    N = 5000
+    rng_default = np.random.default_rng(1)
+    J_default = model.build_connectivity(N, BASE_CONFIG, rng_default)
+    rng_reservoir = np.random.default_rng(2)
+    J_reservoir = model.build_connectivity(N, BASE_CONFIG, rng_reservoir, input_p=1.0)
+
+    default_drive = J_default[("E", "X")].sum(axis=1).mean()
+    reservoir_drive = J_reservoir[("E", "X")].sum(axis=1).mean()
+    assert reservoir_drive == pytest.approx(default_drive, rel=0.1)
+
+
 def test_recording_spacing_matches_the_configured_sampling_rate():
     # SOM p.18: the population state is recorded SR times per tau (independent of the
     # elementary update step dt = tau/(3N)); SR=16 ("lagged") gives samples spaced

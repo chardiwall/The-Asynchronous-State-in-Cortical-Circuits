@@ -58,13 +58,30 @@ class Fig2Result:
     config: dict
 
 
-def build_connectivity(N: int, config: dict, rng: np.random.Generator) -> dict:
+def build_connectivity(
+    N: int, config: dict, rng: np.random.Generator, input_p: float | None = None
+) -> dict:
     """Sample the random connectivity matrices J^{alpha,beta} (SOM eq. 1, p.4; SOM
     p.18 for the parameter values).
 
     Returns a dict keyed by `(post_population, pre_population)` (e.g. `("E", "I")`)
     mapping to an `(N, N)` array whose entry `[i, j]` is `j_{alpha,beta}/sqrt(N)` with
     probability `p` and `0` otherwise.
+
+    `input_p`, if given, overrides the connection probability used *only* for the
+    external-input projections (`("E","X")`, `("I","X")`) -- e.g. `input_p=1.0` for
+    a dense, ESN-style input pathway (`--reservoir` in `scripts/run_fig2.py`; see the
+    plan doc for the full rationale). The per-synapse weight for those two
+    projections is then rescaled by `p / input_p` so the *aggregate* expected input
+    drive per neuron (`N * connection_prob * weight`) stays the same regardless of
+    `input_p` -- isolating "structure of input wiring" as the only manipulated
+    variable. The recurrent projections (`("E","E")`, `("E","I")`, `("I","E")`,
+    `("I","I")`) are completely unaffected by this parameter: same connection
+    probability `p`, same weight, and -- since every projection's random draw is
+    shaped `(N, N)` regardless of the probability it's later compared against --
+    the exact same random numbers, so recurrent connectivity is bit-identical
+    whether or not `input_p` is set (see the `input_p` tests in
+    `tests/test_fig2_binary_network.py`).
     """
     p = config["architecture"]["p"]
     couplings = config["couplings"]
@@ -79,8 +96,15 @@ def build_connectivity(N: int, config: dict, rng: np.random.Generator) -> dict:
     scale = 1.0 / np.sqrt(N)
     J = {}
     for key, j_val in j_bar.items():
-        connected = rng.random((N, N)) < p
-        J[key] = connected * (j_val * scale)
+        is_input_projection = key[1] == "X"
+        if is_input_projection and input_p is not None:
+            conn_p = input_p
+            weight = j_val * scale * (p / input_p)
+        else:
+            conn_p = p
+            weight = j_val * scale
+        connected = rng.random((N, N)) < conn_p
+        J[key] = connected * weight
     return J
 
 
@@ -117,6 +141,7 @@ def simulate(
     config: dict,
     rng: np.random.Generator | None = None,
     sampling_rate: str = "instantaneous",
+    input_p: float | None = None,
 ) -> Fig2Result:
     """Run the asynchronous binary-network update for `n_tau` neuronal time constants
     (i.e. `n_tau * 3N` individual neuron updates), recording states at the sampling
@@ -127,6 +152,11 @@ def simulate(
     recorded `SR` times per `tau`, independently of the elementary update step
     `dt = tau/(3N)` (SOM p.18: "the firing activity ... was recorded SR times per
     time-constant tau").
+
+    `input_p` is passed straight through to `build_connectivity` (see its docstring)
+    -- `None` (default) reproduces the paper's network exactly; a value like `1.0`
+    builds the `--reservoir` dense-input variant. The recurrent dynamics/update rule
+    below are completely unaffected either way.
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
@@ -136,7 +166,7 @@ def simulate(
     sr_key = "SR_instantaneous" if sampling_rate == "instantaneous" else "SR_lagged"
     SR = config["sampling"][sr_key]
 
-    J = build_connectivity(N, config, rng)
+    J = build_connectivity(N, config, rng, input_p=input_p)
     J_E_E, J_E_I, J_E_X = J[("E", "E")], J[("E", "I")], J[("E", "X")]
     J_I_E, J_I_I, J_I_X = J[("I", "E")], J[("I", "I")], J[("I", "X")]
 
