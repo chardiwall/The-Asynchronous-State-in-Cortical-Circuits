@@ -41,6 +41,21 @@ class Fig1Result:
     config: dict
 
 
+@dataclass
+class Fig1TraceResult:
+    """Full per-cell traces for one CUBA LIF run (SOM p.19), for the illustrative
+    Fig. 1C/F raster+current+voltage panels and for computing the current correlation
+    `c` in panels B/E. Produced by `simulate_single_trial_traces`.
+    """
+
+    t_ms: np.ndarray             # time axis, ms
+    V_mV: np.ndarray             # membrane potential, mV
+    current_E: np.ndarray        # excitatory drive JE*sE(t), mV-equivalent units
+    current_I: np.ndarray        # inhibitory drive JI*sI(t) (positive magnitude)
+    current_total: np.ndarray    # JE*sE(t) - JI*sI(t), i.e. the net drive into the V-ODE
+    spike_times_s: np.ndarray    # output spike times, s
+
+
 def _simulate_lif_trace(
     spike_counts_e: np.ndarray,
     spike_counts_i: np.ndarray,
@@ -52,7 +67,7 @@ def _simulate_lif_trace(
     v_reset: float,
     t_refrac: float,
     dt: float,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Core CUBA LIF integrator (SOM p.19).
 
     All quantities pooled across inputs of the same population share one synaptic
@@ -67,7 +82,12 @@ def _simulate_lif_trace(
     `dt`, and avoids picking/justifying a generic ODE-solver order for a case where the
     exact solution is simple.
 
-    Returns `(V_trace, spike_mask)`, both length `len(spike_counts_e)`.
+    Returns `(V_trace, spike_mask, sE_trace, sI_trace)`, all length `len(spike_counts_e)`.
+    `sE_trace`/`sI_trace` are the pooled synaptic gating variables themselves
+    (dimensionless); the corresponding current-equivalent drives are `JE*sE_trace` and
+    `JI*sI_trace` (see `simulate_single_trial_traces`, which is what actually needs
+    them -- `simulate_single_psp`/`simulate_pair_shared_fraction`/
+    `simulate_pair_input_correlation` only use `V_trace`/`spike_mask`).
     """
     n_bins = spike_counts_e.shape[0]
     refrac_steps = max(0, int(round(t_refrac / dt)))
@@ -75,6 +95,8 @@ def _simulate_lif_trace(
     decay_v = float(np.exp(-dt / tau_m))
 
     V_trace = np.empty(n_bins)
+    sE_trace = np.empty(n_bins)
+    sI_trace = np.empty(n_bins)
     spikes = np.zeros(n_bins, dtype=bool)
     V = sE = sI = 0.0
     refrac = 0
@@ -94,7 +116,9 @@ def _simulate_lif_trace(
             V = V_candidate
             refrac = max(refrac - 1, 0)
         V_trace[k] = V
-    return V_trace, spikes
+        sE_trace[k] = sE
+        sI_trace[k] = sI
+    return V_trace, spikes, sE_trace, sI_trace
 
 
 def _bin_pooled_spike_times(spike_time_arrays_s: list[np.ndarray], dt_ms: float, n_bins: int) -> np.ndarray:
@@ -127,7 +151,7 @@ def simulate_single_psp(J: float, config: dict) -> tuple[np.ndarray, np.ndarray]
     spike_counts_e[0] = 1.0
     spike_counts_i = np.zeros(n_bins)
 
-    V_trace, _ = _simulate_lif_trace(
+    V_trace, _, _, _ = _simulate_lif_trace(
         spike_counts_e=spike_counts_e,
         spike_counts_i=spike_counts_i,
         JE=J,
@@ -178,7 +202,7 @@ def simulate_pair_shared_fraction(
     spikes_post = []
     for inputs in (inputs_a, inputs_b):
         counts_e = _bin_pooled_spike_times(inputs, dt, n_bins)
-        _, spike_mask = _simulate_lif_trace(
+        _, spike_mask, _, _ = _simulate_lif_trace(
             spike_counts_e=counts_e,
             spike_counts_i=zero_counts,
             JE=JE,
@@ -261,7 +285,7 @@ def simulate_pair_input_correlation(
     for inputs_e, inputs_i in ((inputs_e_a, inputs_i_a), (inputs_e_b, inputs_i_b)):
         counts_e = _bin_pooled_spike_times(inputs_e, dt, n_bins)
         counts_i = _bin_pooled_spike_times(inputs_i, dt, n_bins) if inputs_i else np.zeros(n_bins)
-        _, spike_mask = _simulate_lif_trace(
+        _, spike_mask, _, _ = _simulate_lif_trace(
             spike_counts_e=counts_e,
             spike_counts_i=counts_i,
             JE=JE,
@@ -280,4 +304,63 @@ def simulate_pair_input_correlation(
         inputs_e=[inputs_e_a, inputs_e_b],
         inputs_i=[inputs_i_a, inputs_i_b],
         config=config,
+    )
+
+
+def simulate_single_trial_traces(
+    inputs_e: list[np.ndarray],
+    inputs_i: list[np.ndarray],
+    config: dict,
+) -> Fig1TraceResult:
+    """Run one post-synaptic cell's CUBA LIF dynamics given already-generated input
+    spike trains (e.g. `Fig1Result.inputs_e[k]`/`.inputs_i[k]` from
+    `simulate_pair_shared_fraction`/`simulate_pair_input_correlation`), returning the
+    full membrane-potential and per-component synaptic-drive traces.
+
+    This exists because the two functions above only return spike times -- enough for
+    output-rate/correlation analysis, but not for the illustrative Fig. 1C/F raster +
+    current + voltage panels, nor for computing the current correlation `c` in panels
+    B/E. Calling this on the same `inputs_e`/`inputs_i` a `Fig1Result` already carries
+    keeps the traces consistent with that exact trial rather than re-simulating.
+    """
+    neuron_cfg = config["neuron"]
+    synapse_cfg = config["synapse"]
+    dt = config["simulation"]["dt_ms"]
+    duration_s = config["simulation"]["length_s"]
+    n_bins = int(round(duration_s * 1000.0 / dt))
+
+    JE = calibration.solve_synaptic_weight(
+        tau_m=neuron_cfg["tau_m_ms"], tau_s=synapse_cfg["tau_s_ms"], target_peak_mV=synapse_cfg["epsp_peak_mV"]
+    )
+    JI = calibration.solve_synaptic_weight(
+        tau_m=neuron_cfg["tau_m_ms"], tau_s=synapse_cfg["tau_s_ms"], target_peak_mV=abs(synapse_cfg["ipsp_peak_mV"])
+    )
+
+    counts_e = _bin_pooled_spike_times(inputs_e, dt, n_bins)
+    counts_i = _bin_pooled_spike_times(inputs_i, dt, n_bins) if inputs_i else np.zeros(n_bins)
+
+    V_trace, spike_mask, sE_trace, sI_trace = _simulate_lif_trace(
+        spike_counts_e=counts_e,
+        spike_counts_i=counts_i,
+        JE=JE,
+        JI=JI if inputs_i else 0.0,
+        tau_m=neuron_cfg["tau_m_ms"],
+        tau_s=synapse_cfg["tau_s_ms"],
+        theta=neuron_cfg["theta_mV"],
+        v_reset=neuron_cfg["v_reset_mV"],
+        t_refrac=neuron_cfg["t_refrac_ms"],
+        dt=dt,
+    )
+
+    current_E = JE * sE_trace
+    current_I = (JI if inputs_i else 0.0) * sI_trace
+    current_total = current_E - current_I
+
+    return Fig1TraceResult(
+        t_ms=np.arange(n_bins) * dt,
+        V_mV=V_trace,
+        current_E=current_E,
+        current_I=current_I,
+        current_total=current_total,
+        spike_times_s=np.flatnonzero(spike_mask) * dt / 1000.0,
     )
