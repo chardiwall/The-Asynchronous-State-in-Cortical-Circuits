@@ -30,8 +30,15 @@ sampling:
   SR_lagged: 16          # used when calculating lagged correlations
 
 # Network sizes swept for Fig. 2C ("Correlation ... versus network size N").
+# Split dev/full like `simulation` below: the per-step update cost scales with N (each
+# elementary update is an O(N) dot product), so N=8192 at paper-length n_tau is not
+# something to run by default -- see `simulation.dev` vs `.full` for the n_tau side of
+# the same tradeoff.
 network_sizes:
-  N: [64, 128, 256, 512, 1024, 2048, 4096, 8192]
+  full:
+    N: [64, 128, 256, 512, 1024, 2048, 4096, 8192]
+  dev:
+    N: [64, 128, 256, 512, 1024]
 
 simulation:
   full:

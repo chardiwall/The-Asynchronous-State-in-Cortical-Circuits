@@ -40,12 +40,21 @@ import numpy as np
 
 @dataclass
 class Fig2Result:
-    """Plain-numpy container for one Fig. 2 simulation run (recorded binary states)."""
+    """Plain-numpy container for one Fig. 2 simulation run (recorded binary states).
+
+    `simulate` only records the raw binary states, not per-neuron input currents --
+    `connectivity` is returned alongside them so a caller can reconstruct the total
+    input current to any recorded neuron post-hoc (SOM eq. 7-8), e.g.
+    `states_e @ connectivity[("E","E")].T + states_i @ connectivity[("E","I")].T +
+    states_x @ connectivity[("E","X")].T - theta`, without re-simulating (used by
+    `scripts/run_fig2.py` for the Fig. 2C current correlation `c`).
+    """
 
     states_e: np.ndarray        # (n_samples, N) binary array
     states_i: np.ndarray        # (n_samples, N) binary array
     states_x: np.ndarray        # (n_samples, N) binary array
     sample_times_tau: np.ndarray  # sample times, in units of tau
+    connectivity: dict            # J from build_connectivity, for post-hoc current reconstruction
     config: dict
 
 
@@ -170,5 +179,6 @@ def simulate(
         states_i=np.array(states_i_rec),
         states_x=np.array(states_x_rec),
         sample_times_tau=np.array(times_rec),
+        connectivity=J,
         config=config,
     )
