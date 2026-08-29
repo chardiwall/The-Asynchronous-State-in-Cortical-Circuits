@@ -1,0 +1,44 @@
+# Fig. 2 (main text) -- binary recurrent network. Source: Supporting Online Material
+# (SOM), section 2.1.1, p.18 ("Binary Networks"). All values transcribed verbatim from
+# the SOM and cross-checked against the PDF page image.
+#
+# Architecture: N excitatory (E) + N inhibitory (I) + N external (X) binary neurons
+# (3N total). Update is a Gillespie-style asynchronous single-neuron update, not a
+# fixed-dt clocked integration -- see plan doc for why this is implemented in plain JAX
+# rather than forced into BrainPy's clocked-update abstractions.
+
+architecture:
+  p: 0.2          # p_alpha_beta = p = 0.2 for every pair of populations (dense connectivity)
+  m_X: 0.1        # constant mean external activity, same for all X neurons
+  theta: 1.0      # firing threshold (already includes the sign convention of eq. 7/8)
+  tau_ms: 10.0    # tau_E = tau_I = tau_X = tau ~ 10 ms (neuronal time constant)
+
+# Synaptic couplings j_alpha_beta (SOM p.18). The actual per-synapse weight is
+# j_alpha_beta / sqrt(N) (SOM eq. 1, p.4), applied only where a connection exists
+# (probability p per pair, independently sampled).
+couplings:
+  j_EE: 5.0
+  j_EI: -10.0
+  j_IE: 5.0
+  j_II: -9.0
+  j_IX: 4.0
+  j_EX: 5.0
+
+# Recording resolution, in samples per neuronal time constant tau (SOM p.18).
+sampling:
+  SR_instantaneous: 1   # used when calculating instantaneous correlations (Fig. 2 main text)
+  SR_lagged: 16          # used when calculating lagged correlations
+
+# Network sizes swept for Fig. 2C ("Correlation ... versus network size N").
+network_sizes:
+  N: [64, 128, 256, 512, 1024, 2048, 4096, 8192]
+
+simulation:
+  full:
+    n_tau: 200000          # SOM p.18: simulation "length 200,000 tau"
+    n_repeats_fig2c: 50    # "each dot ... in Fig. 2C ... is the average over 50 ... simulations"
+    n_repeats_fig2f: 10    # "... (2F) ... average over ... 10 simulations"
+  dev:
+    n_tau: 200              # short override for tests / fast iteration
+    n_repeats: 2
+  seed: 0

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asyncstate"
+version = "0.1.0"
+description = "Reproduction of Renart et al. 2010, 'The Asynchronous State in Cortical Circuits' (Science 327:587-590), using BrainPy and JAX."
+requires-python = ">=3.10"
+dependencies = [
+    "brainpy",
+    "jax",
+    "jaxlib",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: statistical or full-model smoke test; run explicitly, skip by default with -m 'not slow'",
+]

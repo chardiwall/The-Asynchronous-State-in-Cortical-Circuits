@@ -1,0 +1,91 @@
+# Fig. 3 (main text) -- spiking conductance-based (COBA) integrate-and-fire E/I
+# network. Source: Supporting Online Material (SOM), section 2.1.2, p.20-21
+# ("Figure 3 (main text)."). All values transcribed verbatim from the SOM and
+# cross-checked against the PDF page image.
+
+population_sizes:
+  N_E: 4000
+  N_I: 1000
+  N_X: 4000        # external population, Poisson statistics
+
+connectivity:
+  p: 0.2           # same dense connection probability as the binary network (Fig. 2)
+
+external_input:
+  rate_hz: 2.5      # "Neurons in the external network had Poisson statistics with a
+                     #  constant rate of 2.5 spikes/s."
+
+neuron:
+  Cm_nF: 0.25
+  gL_nS: 16.7        # resting membrane time constant Cm/gL = 15 ms
+  VL_mV: -70.0
+  theta_mV: -50.0
+  VR_mV: -60.0        # reset potential after a spike
+  t_refrac_E_ms: 2.0
+  t_refrac_I_ms: 1.0
+
+synapse:
+  V_rev_E_mV: 0.0
+  V_rev_X_mV: 0.0
+  V_rev_I_mV: -80.0
+  # Mean synaptic conductances g^{alpha,beta}; per-synapse strength is drawn from
+  # N(mean=g^{alpha,beta}, std=g_std_fraction * g^{alpha,beta}).
+  g_EE_nS: 2.4
+  g_EI_nS: 40.0
+  g_IE_nS: 4.8
+  g_II_nS: 40.0
+  g_EX_nS: 5.4
+  g_IX_nS: 5.4
+  g_std_fraction: 0.5
+  # Double-exponential unitary conductance: tau_d ds/dt = x - s;
+  # tau_r dx/dt = tau_tilde * sum_spikes delta(t - t_spike - delay) - x
+  tau_r_ms: 1.0
+  tau_d_ms: 5.0
+  tau_tilde_ms: 1.0    # ensures the area under the unitary conductance is constant
+
+# Conduction delays, drawn independently per synapse (SOM p.20-21).
+delays:
+  excitatory_ms: [0.5, 1.5]   # d^{alpha,E}_ij ~ U[0.5, 1.5] ms
+  inhibitory_ms: [0.1, 0.9]   # d^{alpha,I}_ij ~ U[0.1, 0.9] ms
+  resolution_ms: 0.05
+
+integration:
+  # SOM: "second-order Runge-Kutta algorithm with an iteration time-step of 0.05 ms".
+  method: rk2
+  dt_ms: 0.05
+
+# Fig. 3C-D: intracellular voltage-clamp-style recording, spiking mechanism disabled,
+# constant current I_app injected into cell pairs to isolate EPSPs/IPSPs at their
+# reversal potentials or intermediate combinations.
+#
+# CAVEAT (verified against the SOM page image, not an OCR artifact): the SOM text
+# gives "I_app = -1.3, -0.65, ..., -0.1, 0, 0.2, 0.74, 1.48, ... 3.7 nA" -- the "..."
+# elides intermediate values, and the given numbers are NOT a clean arithmetic or
+# geometric progression, so the full list cannot be reconstructed exactly from the
+# source. Rather than fabricate a fake "exact" list, the I_app grid actually used here
+# is derived programmatically (see asyncstate.models.fig3_coba_network.
+# derive_voltage_clamp_currents) from the passive steady-state relation
+# V_ss = VL + I_app / gL, targeting the holding potentials below (anchored at the two
+# reversal potentials and rest, matching the documented range and the x-axis of
+# Fig. 3D). This deviation from the literal source text is intentional and
+# documented, not silently presented as exact.
+voltage_clamp:
+  target_holding_potentials_mV: [-80.0, -70.0, -60.0, -50.0, -40.0, -30.0, -20.0, -10.0, 0.0]
+  n_pairs_default: 450        # "average over 450 cell pairs from ten different networks"
+  n_pairs_epsp_ipsp: 1000     # EPSP-IPSP condition (Fig. 3C gold curve) uses 1000 pairs
+  n_networks: 10
+  duration_s: 50.0             # "50 s of simulated time"
+
+# Correlation/CCG analysis shared with Fig. 1 (SOM section 2.3.4/2.3.6).
+analysis:
+  count_window_T_ms: 50.0
+
+simulation:
+  full:
+    duration_s: 50.0
+  dev:
+    duration_s: 2.0
+    N_E: 100
+    N_I: 25
+    N_X: 100
+  seed: 0

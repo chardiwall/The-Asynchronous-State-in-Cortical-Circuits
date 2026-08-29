@@ -1,0 +1,55 @@
+# Fig. 1 (main text) -- feed-forward network of current-based (CUBA) leaky
+# integrate-and-fire neurons. Source: Supporting Online Material (SOM), section 2.1.2,
+# p.19 ("Figure 1 (main text)."). All values below are transcribed verbatim from the
+# SOM and cross-checked against the PDF page image.
+
+neuron:
+  tau_m_ms: 10.0        # SOM p.19: "tau_m = 10 ms"
+  theta_mV: 20.0         # firing threshold theta = 20 mV
+  v_reset_mV: 10.0       # reset potential after a spike
+  t_refrac_ms: 2.0       # absolute refractory period
+
+synapse:
+  tau_s_ms: 5.0          # PSC decay time constant tau_s = 5 ms
+  # JE, JI are NOT given as raw numbers in the SOM -- only the target PSP peak
+  # amplitude is specified ("synaptic strengths J_alpha are constants chosen to
+  # obtain EPSPs (IPSPs) of peak-amplitude 0.75 (-0.75) mV"). The actual weights are
+  # solved for numerically by asyncstate.calibration.solve_synaptic_weight.
+  epsp_peak_mV: 0.75
+  ipsp_peak_mV: -0.75
+
+# Fig. 1B: pair of post-synaptic cells receiving only excitatory input, with a
+# literally-shared fraction p of the NE=250 inputs (SOM p.19).
+panel_b:
+  n_e: 250
+  input_rate_hz: 5.0
+  shared_fraction_p: [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4]  # p varied in (0, 0.4)
+
+# Fig. 1C, E, F: shared fraction fixed at p=0.2, input correlation r_in varied.
+# E-only case (NE=250) and E+I case (NE=250, NI=220) with identical spiking statistics.
+panel_cef:
+  shared_fraction_p: 0.2
+  e_only:
+    n_e: 250
+  e_and_i:
+    n_e: 250
+    n_i: 220
+  input_rate_hz: 20.0          # set to produce output rate 5 spk/s at r_in=0
+  target_output_rate_hz: 5.0
+  r_in_values: [0.0, 0.025, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4]
+
+# Correlated-input generation via the mother-train method (SOM p.19-20).
+correlated_input:
+  jitter_tau_ms: 5.0     # two-tailed exponential jitter, time constant 5 ms
+
+# Output-correlation analysis (SOM p.20: "count window T = 50 ms").
+analysis:
+  count_window_T_ms: 50.0
+
+simulation:
+  full:
+    length_s: 10000.0    # SOM p.20: "simulation length L = 10,000 s"
+  dev:
+    length_s: 20.0        # short override for tests / fast iteration
+  dt_ms: 0.1               # not specified in the SOM for Fig. 1; Euler/RK step for the LIF ODE
+  seed: 0

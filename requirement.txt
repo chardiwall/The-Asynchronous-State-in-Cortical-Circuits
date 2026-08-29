@@ -1,0 +1,8 @@
+brainpy
+jax
+jaxlib
+numpy
+scipy
+matplotlib
+pyyaml
+pytest
