@@ -19,10 +19,10 @@ next), matching the dependency order:
 5. `asyncstate.models.fig3_coba_network` (incl. the Fig. 3C-D voltage-clamp variant)
 
 `pytest tests/ -m "not slow"` skips the slower statistical/smoke tests (full suite
-runs in ~20s either way). **Not yet implemented**: the `scripts/run_fig*.py` CLIs are
-still placeholders (`raise NotImplementedError`) — they need to sweep each model across
-its config's parameter grid and produce the actual Fig. 1/2/3-style plots, which was
-out of scope for this pass (model correctness + tests, not plotting/report generation).
+runs in ~20s either way). **`scripts/run_fig1.py`/`run_fig2.py`/`run_fig3.py` are also
+implemented** — each sweeps its model across a config parameter grid and writes the
+corresponding Fig. 1/2/3-style plots to `results/`. See [SCRIPTS.md](SCRIPTS.md) for
+what each script's output shows, how to interpret it, and how to experiment with it.
 
 ## Implementation backend
 
@@ -74,7 +74,7 @@ src/asyncstate/
   metrics/                  correlation coefficient, jitter correction, CCG (SOM 2.3)
   inputs/                   mother-train / shared-input correlated Poisson generators
   models/                   one module per figure (fig1_*, fig2_*, fig3_*)
-scripts/                    run_fig1.py / run_fig2.py / run_fig3.py CLIs (not yet implemented)
+scripts/                    run_fig1.py / run_fig2.py / run_fig3.py CLIs (see SCRIPTS.md)
 tests/                      pytest suite, written before any implementation
 results/                    generated figures/data (gitignored)
 ```
