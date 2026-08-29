@@ -50,9 +50,20 @@ def test_refractory_period_prevents_immediate_respike():
 
 @pytest.mark.slow
 def test_small_network_smoke_run_produces_finite_positive_rates():
+    # SOM's synaptic conductances (g_EE=2.4 nS etc.) are absolute values calibrated for
+    # the paper's N_E=4000 network, not expressed relative to N. At N_E=100 (40x
+    # smaller, same p=0.2 connectivity) each neuron has 40x fewer synapses, so with the
+    # literal conductances this network is silent (verified: exactly 0 spikes over 1s,
+    # mean subthreshold V ~6 mV below threshold) -- not what "produces finite positive
+    # rates" should be testing. A conductance scale factor (found empirically in
+    # scripts/run_fig3.py, which needs the same compensation for its dev-scale run) is
+    # applied here too so this smoke test actually exercises spiking activity.
+    scale = 7.0
+    g_keys = ("g_EE_nS", "g_EI_nS", "g_IE_nS", "g_II_nS", "g_EX_nS", "g_IX_nS")
     rng = np.random.default_rng(0)
     small_config = {
         **BASE_CONFIG,
+        "synapse": {**BASE_CONFIG["synapse"], **{k: BASE_CONFIG["synapse"][k] * scale for k in g_keys}},
         "population_sizes": {"N_E": 100, "N_I": 25, "N_X": 100},
         "connectivity": {"p": 0.2},
         "external_input": {"rate_hz": 2.5},
@@ -64,5 +75,5 @@ def test_small_network_smoke_run_produces_finite_positive_rates():
 
     rate_e = float(np.mean([len(s) for s in result.spikes_e]))
     rate_i = float(np.mean([len(s) for s in result.spikes_i]))
-    assert np.isfinite(rate_e) and rate_e >= 0.0
-    assert np.isfinite(rate_i) and rate_i >= 0.0
+    assert np.isfinite(rate_e) and rate_e > 0.0
+    assert np.isfinite(rate_i) and rate_i > 0.0
