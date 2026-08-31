@@ -275,6 +275,7 @@ def simulate(
     rng: np.random.Generator | None = None,
     input_p: float | None = None,
     net: dict | None = None,
+    external_activity: np.ndarray | None = None,
 ) -> CobaNetworkResult:
     """Run the network built by `build_network` for `duration_s` seconds and record
     spikes (Fig. 3A-B panels).
@@ -288,13 +289,23 @@ def simulate(
     is then ignored) -- lets a caller that already built a network for another reason
     (e.g. `--reservoir`'s input-drive diagnostic print) reuse it here rather than
     building an equivalent network a second time.
+
+    `external_activity`, if given, is a precomputed boolean `(n_steps, N_X)` array
+    used as the X population's per-step spiking activity, in place of internally
+    generating `ext_spikes = rng.random((n_steps, N_X)) < p_spike_x` -- this is how a
+    real event-camera dataset (`asyncstate.inputs.dataset_spikes`) drives the network
+    instead of the paper's synthetic Poisson external input (Experiments 3/4's
+    `--input-source nmnist`/`--input-source dvsgesture`). `None` (default) is
+    byte-for-byte identical to the pre-existing internally-generated behavior.
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
 
     if net is None:
         net = build_network(config, rng, input_p=input_p)
-    spikes_e, spikes_i, _ = _run_network(net, config, duration_s, rng, i_app_nA=0.0, spiking_enabled=True)
+    spikes_e, spikes_i, _ = _run_network(
+        net, config, duration_s, rng, i_app_nA=0.0, spiking_enabled=True, external_activity=external_activity
+    )
     return CobaNetworkResult(spikes_e=spikes_e, spikes_i=spikes_i, recorded_v={}, config=config)
 
 
@@ -305,6 +316,7 @@ def _run_network(
     rng: np.random.Generator,
     i_app_nA: float = 0.0,
     spiking_enabled: bool = True,
+    external_activity: np.ndarray | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray], dict]:
     """Shared time-stepping loop for `simulate` (panels A-B) and
     `simulate_voltage_clamp` (panels C-D, `spiking_enabled=False`, `i_app_nA` set).
@@ -312,6 +324,11 @@ def _run_network(
     Returns `(spikes_e, spikes_i, recorded_v)`; `recorded_v` is `{"E": V_E_over_time,
     "I": V_I_over_time}`, each `(n_steps, N_pop)`, only populated when
     `spiking_enabled=False` (the voltage-clamp use case -- panels A-B only need spikes).
+
+    `external_activity`, if given, replaces the internally-generated `ext_spikes`
+    boolean `(n_steps, N_X)` array (see `simulate`'s docstring) -- `rng` is then not
+    consumed for the X population's drive at all, only for whatever else the caller
+    still uses it for (`build_network`, if `net` wasn't already built).
     """
     proj = net["proj"]
     N_E, N_I, N_X = net["N_E"], net["N_I"], net["N_X"]
@@ -335,9 +352,12 @@ def _run_network(
     # exact (x, s) propagation per step -- see simulate_gating_variable for the derivation.
     xs_coeff = tau_r / (tau_d - tau_r)
 
-    rate_hz = config["external_input"]["rate_hz"]
-    p_spike_x = rate_hz * dt / 1000.0
-    ext_spikes = rng.random((n_steps, N_X)) < p_spike_x
+    if external_activity is None:
+        rate_hz = config["external_input"]["rate_hz"]
+        p_spike_x = rate_hz * dt / 1000.0
+        ext_spikes = rng.random((n_steps, N_X)) < p_spike_x
+    else:
+        ext_spikes = external_activity
 
     x_states = {key: np.zeros_like(P["g_uS"]) for key, P in proj.items()}
     s_states = {key: np.zeros_like(P["g_uS"]) for key, P in proj.items()}
@@ -433,6 +453,7 @@ def simulate_voltage_clamp(
     n_pairs: int,
     rng: np.random.Generator | None = None,
     input_p: float | None = None,
+    external_activity: np.ndarray | None = None,
 ) -> CobaNetworkResult:
     """Fig. 3C-D: inject constant current `i_app_nA` into `n_pairs` cell pairs with the
     spiking mechanism disabled, and record their membrane potentials for the CCG
@@ -447,13 +468,19 @@ def simulate_voltage_clamp(
 
     `input_p` is passed straight through to `build_network` (see its docstring) for
     the `--reservoir` dense-input variant; `None` (default) is the paper's network.
+
+    `external_activity`, if given, is passed straight through to `_run_network` (see
+    `simulate`'s docstring for the full rationale) in place of the internally
+    generated Poisson external drive.
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
 
     net = build_network(config, rng, input_p=input_p)
     duration_s = config["voltage_clamp"]["duration_s"]
-    _, _, recorded_v = _run_network(net, config, duration_s, rng, i_app_nA=i_app_nA, spiking_enabled=False)
+    _, _, recorded_v = _run_network(
+        net, config, duration_s, rng, i_app_nA=i_app_nA, spiking_enabled=False, external_activity=external_activity
+    )
 
     N_E = net["N_E"]
     n_pairs = min(n_pairs, N_E)

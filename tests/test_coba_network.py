@@ -131,3 +131,107 @@ def test_small_network_smoke_run_produces_finite_positive_rates():
     rate_i = float(np.mean([len(s) for s in result.spikes_i]))
     assert np.isfinite(rate_e) and rate_e > 0.0
     assert np.isfinite(rate_i) and rate_i > 0.0
+
+
+def _small_dev_config():
+    scale = 7.0
+    g_keys = ("g_EE_nS", "g_EI_nS", "g_IE_nS", "g_II_nS", "g_EX_nS", "g_IX_nS")
+    return {
+        **BASE_CONFIG,
+        "synapse": {**BASE_CONFIG["synapse"], **{k: BASE_CONFIG["synapse"][k] * scale for k in g_keys}},
+        "population_sizes": {"N_E": 100, "N_I": 25, "N_X": 100},
+        "connectivity": {"p": 0.2},
+        "external_input": {"rate_hz": 2.5},
+    }
+
+
+def test_simulate_external_activity_none_is_unchanged_from_before():
+    # Golden reference captured from the pre-feature implementation (seed=0, N_E=100,
+    # N_I=25, N_X=100, duration=1.0s, DEV_CONDUCTANCE_SCALE=7x) -- this must not move
+    # when `external_activity` defaults to None, since that path still generates its
+    # own ext_spikes internally exactly as before.
+    rng = np.random.default_rng(0)
+    result = model.simulate(_small_dev_config(), duration_s=1.0, rng=rng)
+    assert sum(len(s) for s in result.spikes_e) == 184
+    assert sum(len(s) for s in result.spikes_i) == 126
+
+
+def test_simulate_with_reconstructed_external_activity_matches_the_default_path():
+    # Reconstructing the exact same ext_spikes array the default path would have
+    # generated internally (same seed, same formula, and -- crucially -- consuming
+    # `rng` in the same order: build_network's connectivity draws happen before
+    # ext_spikes's draws) and passing it explicitly via `external_activity` must
+    # reproduce the identical golden result above -- confirming the new parameter is a
+    # drop-in substitute, not a second, independent source of randomness.
+    config = _small_dev_config()
+    dt_ms = config["integration"]["dt_ms"]
+    n_steps = int(round(1.0 * 1000.0 / dt_ms))
+    N_X = config["population_sizes"]["N_X"]
+    p_spike_x = config["external_input"]["rate_hz"] * dt_ms / 1000.0
+
+    reconstruction_rng = np.random.default_rng(0)
+    model.build_network(config, reconstruction_rng, input_p=None)  # advance past connectivity draws
+    external_activity = reconstruction_rng.random((n_steps, N_X)) < p_spike_x
+
+    rng = np.random.default_rng(0)
+    result = model.simulate(config, duration_s=1.0, rng=rng, external_activity=external_activity)
+    assert sum(len(s) for s in result.spikes_e) == 184
+    assert sum(len(s) for s in result.spikes_i) == 126
+
+
+def test_simulate_with_all_zero_external_activity_produces_no_spikes():
+    # With zero external drive for the entire run and no other source of excitation
+    # (all neurons start at rest, V=VL), a purely recurrent E/I network has nothing to
+    # kick any neuron over threshold -- it must stay completely silent.
+    config = _small_dev_config()
+    dt_ms = config["integration"]["dt_ms"]
+    n_steps = int(round(1.0 * 1000.0 / dt_ms))
+    N_X = config["population_sizes"]["N_X"]
+    external_activity = np.zeros((n_steps, N_X), dtype=bool)
+
+    rng = np.random.default_rng(0)
+    result = model.simulate(config, duration_s=1.0, rng=rng, external_activity=external_activity)
+    assert sum(len(s) for s in result.spikes_e) == 0
+    assert sum(len(s) for s in result.spikes_i) == 0
+
+
+def _small_voltage_clamp_config():
+    scale = 7.0
+    g_keys = ("g_EE_nS", "g_EI_nS", "g_IE_nS", "g_II_nS", "g_EX_nS", "g_IX_nS")
+    return {
+        **BASE_CONFIG,
+        "synapse": {**BASE_CONFIG["synapse"], **{k: BASE_CONFIG["synapse"][k] * scale for k in g_keys}},
+        "population_sizes": {"N_E": 20, "N_I": 5, "N_X": 20},
+        "connectivity": {"p": 0.2},
+        "external_input": {"rate_hz": 2.5},
+        "voltage_clamp": {"duration_s": 0.05},
+    }
+
+
+def test_simulate_voltage_clamp_external_activity_none_is_unchanged_from_before():
+    # Golden reference captured from the pre-feature implementation (seed=0, N_E=20,
+    # N_I=5, N_X=20, i_app_nA=0.3, n_pairs=3, voltage_clamp.duration_s=0.05).
+    rng = np.random.default_rng(0)
+    result = model.simulate_voltage_clamp(_small_voltage_clamp_config(), i_app_nA=0.3, n_pairs=3, rng=rng)
+    V = result.recorded_v["E"]
+    assert float(V.mean()) == pytest.approx(-56.877650622696734)
+
+
+def test_simulate_voltage_clamp_with_reconstructed_external_activity_matches_the_default_path():
+    config = _small_voltage_clamp_config()
+    dt_ms = config["integration"]["dt_ms"]
+    duration_s = config["voltage_clamp"]["duration_s"]
+    n_steps = int(round(duration_s * 1000.0 / dt_ms))
+    N_X = config["population_sizes"]["N_X"]
+    p_spike_x = config["external_input"]["rate_hz"] * dt_ms / 1000.0
+
+    reconstruction_rng = np.random.default_rng(0)
+    model.build_network(config, reconstruction_rng, input_p=None)
+    external_activity = reconstruction_rng.random((n_steps, N_X)) < p_spike_x
+
+    rng = np.random.default_rng(0)
+    result = model.simulate_voltage_clamp(
+        config, i_app_nA=0.3, n_pairs=3, rng=rng, external_activity=external_activity
+    )
+    V = result.recorded_v["E"]
+    assert float(V.mean()) == pytest.approx(-56.877650622696734)

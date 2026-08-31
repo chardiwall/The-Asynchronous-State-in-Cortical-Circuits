@@ -136,3 +136,54 @@ def test_population_averaged_correlation_decreases_with_network_size():
     # matches the paper's ~1/N scaling direction (SOM section 1.3; Fig. 2C), not the
     # exact slope, on deliberately small N values for a fast smoke test.
     assert mean_abs_corrs[-1] < mean_abs_corrs[0]
+
+
+def test_simulate_external_activity_none_is_unchanged_from_before():
+    # Golden reference captured from the pre-feature implementation (N=16, n_tau=4,
+    # seed=0, sampling_rate="instantaneous").
+    rng = np.random.default_rng(0)
+    result = model.simulate(N=16, n_tau=4, config=BASE_CONFIG, rng=rng, sampling_rate="instantaneous")
+    assert int(result.states_e.sum()) == 21
+    assert int(result.states_i.sum()) == 12
+    assert int(result.states_x.sum()) == 4
+
+
+def test_simulate_with_reconstructed_external_activity_matches_the_default_path():
+    # Reconstruct the exact boolean (n_steps, N) array the default path implicitly
+    # uses (x_draws[step] < m_X for each step/neuron), consuming `rng` in the same
+    # order build_connectivity + the async draws would (connectivity first, then
+    # pop_choice/idx_choice/x_draws) -- passing it explicitly must reproduce the
+    # identical golden result above.
+    N, n_tau = 16, 4
+    n_steps = n_tau * 3 * N
+    m_X = BASE_CONFIG["architecture"]["m_X"]
+
+    reconstruction_rng = np.random.default_rng(0)
+    model.build_connectivity(N, BASE_CONFIG, reconstruction_rng)  # advance past connectivity draws
+    reconstruction_rng.integers(0, 3, size=n_steps)  # pop_choice
+    idx_choice = reconstruction_rng.integers(0, N, size=n_steps)
+    x_draws = reconstruction_rng.random(n_steps)
+    external_activity = np.zeros((n_steps, N), dtype=bool)
+    external_activity[np.arange(n_steps), idx_choice] = x_draws < m_X
+
+    rng = np.random.default_rng(0)
+    result = model.simulate(
+        N=N, n_tau=n_tau, config=BASE_CONFIG, rng=rng,
+        sampling_rate="instantaneous", external_activity=external_activity,
+    )
+    assert int(result.states_e.sum()) == 21
+    assert int(result.states_i.sum()) == 12
+    assert int(result.states_x.sum()) == 4
+
+
+def test_simulate_with_all_zero_external_activity_leaves_x_population_silent():
+    N, n_tau = 16, 4
+    n_steps = n_tau * 3 * N
+    external_activity = np.zeros((n_steps, N), dtype=bool)
+
+    rng = np.random.default_rng(0)
+    result = model.simulate(
+        N=N, n_tau=n_tau, config=BASE_CONFIG, rng=rng,
+        sampling_rate="instantaneous", external_activity=external_activity,
+    )
+    assert int(result.states_x.sum()) == 0

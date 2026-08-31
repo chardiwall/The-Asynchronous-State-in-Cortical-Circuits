@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+datasets = ["tonic"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -27,4 +28,5 @@ where = ["src"]
 testpaths = ["tests"]
 markers = [
     "slow: statistical or full-model smoke test; run explicitly, skip by default with -m 'not slow'",
+    "dataset: requires the `datasets` extra (tonic) installed and real N-MNIST/DVS-Gesture data on disk/network; run explicitly, skip by default with -m 'not dataset'",
 ]

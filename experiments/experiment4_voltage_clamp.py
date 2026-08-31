@@ -47,6 +47,17 @@ there (the voltage-clamp variant disables spiking network-wide, so there is no
 threshold-crossing dynamic to be fluctuation-starved -- the E-X/I-X weight change
 alone doesn't prevent a sensible passive/subthreshold response) and show comparable
 CCG magnitudes to the default run. Output filenames get a `_reservoir` suffix.
+
+`--input-source {random, nmnist, dvsgesture}` (default `random`), same as Experiment
+3 -- see that script's docstring and EXPERIMENTS.md for the full narrative. Built
+*once* per run (using `voltage_clamp.duration_s`) and reused identically across every
+holding-potential point in the sweep, rather than redrawn per point -- so the sweep
+compares the cancellation mechanism's response to one fixed real stimulus at
+different holding potentials, isolating holding potential as the only varying
+condition (matching how each holding-potential point already reuses the same
+`--reservoir` connectivity draw pattern, just extended to the input content too).
+Requires the `datasets` extra installed. Output PNGs land in a subdirectory per
+input source: `--out` defaults to `results/experiment4/{input-source}`.
 """
 from __future__ import annotations
 
@@ -64,6 +75,7 @@ import yaml
 from asyncstate.metrics import ccg as ccg_module
 from asyncstate.models import coba_network as model
 
+import _dataset_input
 from _reservoir_diagnostics import print_reservoir_input_drive_diagnostic
 
 
@@ -144,8 +156,15 @@ def _average_voltage_ccg(vc_result: model.CobaNetworkResult, dt_ms: float, max_l
 
 
 def _sweep_voltage_clamp(
-    config: dict, rng: np.random.Generator, n_pairs: int, input_p: float | None = None
+    config: dict,
+    rng: np.random.Generator,
+    n_pairs: int,
+    input_p: float | None = None,
+    external_activity: np.ndarray | None = None,
 ) -> tuple[list[float], np.ndarray, dict[float, tuple[np.ndarray, np.ndarray]]]:
+    """`external_activity`, if given, is reused identically for every holding
+    -potential point in the sweep (built once by the caller) -- see module docstring
+    for why."""
     holding_potentials = config["voltage_clamp"]["target_holding_potentials_mV"]
     i_app_grid = model.derive_voltage_clamp_currents(config)
     dt_ms = config["integration"]["dt_ms"]
@@ -157,7 +176,8 @@ def _sweep_voltage_clamp(
     print(f"Panel C-D [{mode}]: voltage-clamp sweep ({len(holding_potentials)} holding potentials, n_pairs={n_pairs})")
     for V_target, i_app in zip(holding_potentials, i_app_grid):
         vc_result = model.simulate_voltage_clamp(
-            config, i_app_nA=float(i_app), n_pairs=n_pairs, rng=rng, input_p=input_p
+            config, i_app_nA=float(i_app), n_pairs=n_pairs, rng=rng, input_p=input_p,
+            external_activity=external_activity,
         )
         lags, values = _average_voltage_ccg(vc_result, dt_ms, max_lag_ms)
         peak = float(np.max(np.abs(values)))
@@ -227,7 +247,7 @@ def main() -> None:
         "--full", action="store_true",
         help="use the paper-exact settings (N_E=4000 etc., 50s, 9-point holding-potential grid) -- not practically runnable here, see module docstring",
     )
-    parser.add_argument("--out", type=Path, default=Path("results/experiment4"))
+    parser.add_argument("--out", type=Path, default=None, help="defaults to results/experiment4/{input-source}")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--reservoir", action="store_true",
@@ -238,15 +258,53 @@ def main() -> None:
             "docstring / scripts/explain_reservoir.py for details."
         ),
     )
+    parser.add_argument(
+        "--input-source", choices=["random", "nmnist", "dvsgesture"], default="random",
+        help="drive the X population with real event-camera data instead of synthetic Poisson input. Requires the `datasets` extra.",
+    )
+    parser.add_argument(
+        "--channel-mapping", choices=["pool", "native"], default="pool",
+        help="'pool': dataset channels spatially pooled down to config N_X (default). 'native': N_X overridden to the dataset's raw channel count.",
+    )
+    parser.add_argument(
+        "--rate-mode", choices=["normalize", "native"], default="normalize",
+        help="'normalize': thin real events toward the config's target external rate (default). 'native': use real event rates as-is.",
+    )
+    parser.add_argument(
+        "--duration-mode", choices=["concatenate", "truncate"], default="concatenate",
+        help="'concatenate': chain dataset samples to fill the voltage-clamp duration (default). 'truncate': shorten it to one sample's native duration.",
+    )
+    parser.add_argument("--dataset-root", type=Path, default=Path("data"), help="where tonic caches/reads dataset files")
     args = parser.parse_args()
 
     config, n_pairs, input_p = _load_config(
         args.config, use_full=args.full, seed=args.seed, reservoir=args.reservoir
     )
-    args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(config["simulation"]["seed"])
     suffix = "_reservoir" if args.reservoir else ""
     title_suffix = " [reservoir]" if args.reservoir else ""
+
+    external_activity = None
+    if args.input_source != "random":
+        print(f"Loading {args.input_source} dataset input (channel_mapping={args.channel_mapping}, rate_mode={args.rate_mode}, duration_mode={args.duration_mode})...")
+        external_activity, n_x_actual, actual_duration_ms = _dataset_input.build_external_activity(
+            input_source=args.input_source,
+            dataset_root=str(args.dataset_root),
+            n_x_config=config["population_sizes"]["N_X"],
+            channel_mapping=args.channel_mapping,
+            rate_mode=args.rate_mode,
+            duration_mode=args.duration_mode,
+            target_rate_hz=config["external_input"]["rate_hz"],
+            target_duration_ms=config["voltage_clamp"]["duration_s"] * 1000.0,
+            dt_ms=config["integration"]["dt_ms"],
+            seed=config["simulation"]["seed"],
+        )
+        config["population_sizes"]["N_X"] = n_x_actual
+        config["voltage_clamp"]["duration_s"] = actual_duration_ms / 1000.0
+        print(f"  N_X={n_x_actual}, duration={config['voltage_clamp']['duration_s']:.3f}s")
+
+    args.out = args.out or Path(f"results/experiment4/{args.input_source}")
+    args.out.mkdir(parents=True, exist_ok=True)
 
     if args.reservoir:
         # The returned network isn't reused here (unlike experiment3_spiking_network.py):
@@ -257,7 +315,9 @@ def main() -> None:
 
     t_start = time.time()
 
-    holding_potentials, peak_heights, traces_by_potential = _sweep_voltage_clamp(config, rng, n_pairs, input_p=input_p)
+    holding_potentials, peak_heights, traces_by_potential = _sweep_voltage_clamp(
+        config, rng, n_pairs, input_p=input_p, external_activity=external_activity
+    )
     _plot_panel_d(
         holding_potentials, peak_heights, config,
         out_path=args.out / f"fig3D_ccg_peak_vs_holding_potential{suffix}.png", title_suffix=title_suffix,

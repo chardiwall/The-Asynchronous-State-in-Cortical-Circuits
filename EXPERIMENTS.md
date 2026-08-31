@@ -355,3 +355,96 @@ built here — participation ratio is used as the concrete, standard proxy inste
   mean-vs-variance tradeoff is fundamental (a single scalar rescale can preserve one
   or the other, not both), so this is a real, informative knob, not just a bug
   workaround.
+
+---
+
+## `--input-source` — real event-camera data instead of synthetic input
+
+Available on Experiment 2 (`experiment2_binary_network.py`) and Experiments 3/4
+(`experiment3_spiking_network.py`/`experiment4_voltage_clamp.py`) — not Experiment 1,
+whose entire design *is* the synthetic parametric sweep over shared-input-fraction
+`p`/input-correlation `r_in`, which a fixed real recording has no equivalent of.
+Replaces the X (external) population's drive with real spike data from N-MNIST or
+DVS Gesture (via the [`tonic`](https://tonic.readthedocs.io/) library), instead of
+the paper's synthetic Poisson/Bernoulli process — orthogonal to `--reservoir` (which
+only changes X's *wiring* density, not its *content*; the two flags can be
+combined). **The recurrent E-E/E-I/I-E/I-I network and neuron/synapse dynamics are
+completely untouched**, exactly as with `--reservoir`.
+
+**Objective.** Every other manipulation in this repo asks "does the decorrelation
+mechanism survive *structural* stress" (dense wiring, network size). This asks a
+different question: does it survive when the driving statistics themselves aren't
+the idealized, stationary Poisson process the theory assumes, but the messy,
+bursty, spatiotemporally structured statistics of a real event camera?
+
+**Setup.** Requires the `datasets` extra installed (`pip install -e ".[datasets]"`)
+— on this repo's environment this resolved `tonic==1.4.3` without touching numpy
+(no published `tonic` version's numpy constraint was actually enforced by pip's
+resolver here; if yours differs, the numpy version tonic pulls in is worth a
+sanity-check `pytest tests/ -v` afterward). First run of a given dataset downloads
+it via `tonic` to `--dataset-root` (default `data/`, gitignored) — N-MNIST is
+~1.1GB, DVS Gesture is multi-GB; point `--dataset-root` at a pre-downloaded copy to
+avoid a redownload (see `tests/test_dataset_spikes_tonic_integration.py`'s module
+docstring for tonic's own offline-detection behavior).
+
+**Known, diagnosed effect on Experiment 2's N-sweep**: with `--input-source` set,
+panel C's network goes completely silent (r/c collapse to 0, participation ratio 0)
+above some N (empirically, ~256 with DVS Gesture at dev `n_tau`). This is not a bug,
+and not a sign of decorrelation succeeding -- it's a genuine statistical mismatch,
+diagnosed as follows. `binary_network`'s elementary step `dt = tau/(3N)` shrinks as
+N grows, so `m_X`'s implied instantaneous rate (`m_X / dt`, the density an X
+neuron's real substitute would need to match) scales *up* proportionally with N (at
+N=1024, dev `tau_ms=10`, that's ~30,720 Hz). A real DVS Gesture recording's actual
+per-channel event rate is fixed by the camera and recording, independent of
+whatever N you choose to pool it down to -- nowhere near enough to keep pace at
+large N. Per `--rate-mode normalize`'s design (never fabricate events to inflate a
+rate), nothing compensates for this gap, so the pooled channels simply are that
+sparse, and the network has too little drive to sustain any activity. The script
+prints an explicit `[network silent -- ...]` warning on any panel C row where this
+happens, rather than letting a misleadingly-clean `r=0.0000` be read as evidence of
+decorrelation. This is specific to Experiment 2's `dt`-scales-with-N architecture;
+Experiments 3/4's `coba_network` uses a fixed `dt` (from `configs/coba_network.yaml`)
+independent of N_X, so they don't share this failure mode.
+
+**Four hyperparameters**, each with a `random`-safe default (unused when
+`--input-source random`, the default):
+- `--channel-mapping {pool, native}` (default `pool`): `pool` spatially groups the
+  dataset's raw pixel×polarity channels into exactly `N_X` bins (contiguous 2D
+  sensor blocks, not scrambled — a real camera's spatial structure is part of what's
+  being tested); `native` instead overrides `N_X` to the dataset's full raw channel
+  count (2,312 for N-MNIST, 32,768 for DVS Gesture). **Experiment 2 only supports
+  `pool`** — its binary network structurally couples N_E=N_I=N_X=N (the paper's own
+  symmetric 3N construction, SOM p.18), so an independently-sized N_X isn't
+  representable there without deviating from the paper's model; Experiments 3/4's
+  `coba_network` already takes independent N_E/N_I/N_X (matching the paper's own
+  asymmetric Fig. 3 parameters), so both modes work there. `native` mode's dense
+  `(N_post, 32768)` connectivity matrices are correspondingly much slower — expect
+  minutes rather than seconds, especially at `--full` scale.
+- `--rate-mode {normalize, native}` (default `normalize`): `normalize` thins each
+  pooled channel's real events down toward the config's target external rate when
+  the empirical rate exceeds it (never fabricates events to pad a rate *up*);
+  `native` uses real event timing/rate completely as-is.
+- `--duration-mode {concatenate, truncate}` (default `concatenate`): `concatenate`
+  chains distinct dataset samples until the simulation's target duration is reached,
+  then truncates the tail to fit exactly; `truncate` instead shortens the
+  simulation to one sample's own native length (N-MNIST ~300ms/sample; DVS Gesture
+  ranges from a couple of seconds up to several).
+- `--dataset-root PATH` (default `data/`): where `tonic` reads/caches dataset files.
+
+**Sample selection** is seed-deterministic (same `--seed` always picks the same
+sample(s)) and drawn from the dataset's train split only, across any/all classes —
+not restricted to one digit/gesture.
+
+**Results directory.** Output lands in a subdirectory per input source:
+`results/experimentN/{random,nmnist,dvsgesture}/` — the existing `_reservoir`
+filename suffix still applies within each.
+
+**Implementation.** `src/asyncstate/inputs/dataset_spikes.py` holds the pure
+pooling/rate-normalization/duration-assembly/binning logic (no `tonic` dependency —
+tested with synthetic event arrays, `tests/test_inputs_dataset_spikes.py`);
+`src/asyncstate/inputs/tonic_loader.py` is the one module that actually imports
+`tonic` (tested against real data, `@pytest.mark.dataset`,
+`tests/test_dataset_spikes_tonic_integration.py`); `experiments/_dataset_input.py`
+is the shared CLI-layer glue connecting them to `coba_network`/`binary_network`'s
+new `external_activity` parameter. `--input-source random` never imports `tonic` at
+all.

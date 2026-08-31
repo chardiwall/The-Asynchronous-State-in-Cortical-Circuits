@@ -24,11 +24,17 @@ matching the dependency order:
 5. `asyncstate.models.coba_network` (backs Experiment 3's spiking panels and
    Experiment 4's voltage-clamp panels)
 
-`pytest tests/ -m "not slow"` skips the slower statistical/smoke tests (full suite
-runs in ~20s either way). **`experiments/experiment{1,2,3,4}_*.py` are also
+`pytest tests/ -m "not slow and not dataset"` skips the slower statistical/smoke
+tests and the real-`tonic` dataset-integration tests (full suite runs in under a
+minute either way). **`experiments/experiment{1,2,3,4}_*.py` are also
 implemented** — each sweeps its model across a config parameter grid and writes the
 corresponding plots to `results/`. See [EXPERIMENTS.md](EXPERIMENTS.md) for what each
 experiment's output shows, how to interpret it, and how to experiment with it.
+
+Experiments 2/3/4 additionally support `--input-source {random, nmnist, dvsgesture}`
+— driving the network with real event-camera data instead of synthetic Poisson/
+Bernoulli input (requires the `datasets` extra: `pip install -e ".[datasets]"`). See
+EXPERIMENTS.md's `--input-source` section for the full narrative.
 
 ## Implementation backend
 
@@ -84,11 +90,18 @@ src/asyncstate/
   calibration.py            PSP-peak-amplitude -> synaptic weight solver
   metrics/                  correlation coefficient, jitter correction, CCG (SOM 2.3)
   inputs/                   mother-train / shared-input correlated Poisson generators
+                             (correlated_poisson.py, synthetic), plus real
+                             event-camera dataset support (dataset_spikes.py, pure
+                             logic; tonic_loader.py, the tonic-dependent seam)
   models/                   one module per underlying model (pairwise_lif, binary_network,
                              coba_network -- coba_network backs both Experiments 3 and 4)
-experiments/                experiment1-5_*.py CLIs (see EXPERIMENTS.md)
+experiments/                experiment1-5_*.py CLIs (see EXPERIMENTS.md), plus
+                             _reservoir_diagnostics.py/_dataset_input.py (shared
+                             glue for --reservoir/--input-source, not experiments
+                             themselves)
 scripts/                    explain_reservoir.py -- cross-cutting diagnostic, not an experiment
 tests/                      pytest suite, written before any implementation
+data/                       tonic dataset cache (N-MNIST/DVS Gesture, gitignored)
 results/                    generated figures/data (gitignored)
 ```
 
@@ -111,4 +124,11 @@ results/                    generated figures/data (gitignored)
 ```bash
 pip install -e ".[dev]"
 pytest tests/ -v
+```
+
+For real event-camera dataset input (`--input-source nmnist`/`dvsgesture` on
+Experiments 2/3/4), also install the `datasets` extra:
+
+```bash
+pip install -e ".[dev,datasets]"
 ```

@@ -208,3 +208,7 @@ pip-selfcheck.json
 # generated simulation outputs
 /results/*
 !/results/.gitkeep
+
+# tonic dataset cache (N-MNIST/DVS Gesture, multi-GB) -- see --dataset-root
+/data/*
+!/data/.gitkeep

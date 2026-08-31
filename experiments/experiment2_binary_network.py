@@ -58,6 +58,18 @@ the paper's own decorrelation mechanism untouched -- see also
 Output filenames get a `_reservoir` suffix so running the script once with and once
 without the flag (into the same `--out`) leaves both sets of PNGs side by side for
 direct comparison.
+
+`--input-source {random, nmnist, dvsgesture}` (default `random`) replaces the X
+population's drive with real event-camera data, same as Experiments 3/4 -- see
+EXPERIMENTS.md for the full narrative. Only `--channel-mapping pool` is supported
+here (the CLI rejects `native`): this model's binary network structurally couples
+N_E=N_I=N_X=N (the paper's actual symmetric 3N construction, SOM p.18), so an
+independently-sized N_X isn't representable without deviating from the paper's
+model -- Experiments 3/4's `coba_network` already takes independent N_E/N_I/N_X and
+support both modes. A fresh dataset draw is built per N-sweep point (N_X must match
+whichever N that point uses). Requires the `datasets` extra installed. Output PNGs
+land in a subdirectory per input source: `--out` defaults to
+`results/experiment2/{input-source}`.
 """
 from __future__ import annotations
 
@@ -74,6 +86,60 @@ import yaml
 
 from asyncstate.metrics import correlation, dimensionality
 from asyncstate.models import binary_network as model
+
+import _dataset_input
+
+
+def _build_dataset_external_activity(
+    args: argparse.Namespace, config: dict, N: int, n_tau: int
+) -> tuple[np.ndarray | None, int]:
+    """Build a dataset-driven `external_activity` array sized for this specific
+    (N, n_tau) sweep point, or `(None, n_tau)` unchanged for `--input-source random`.
+
+    `binary_network.simulate`'s duration is controlled by `n_tau` (not seconds
+    directly, unlike `coba_network`) -- `n_steps = n_tau*3*N`, `dt_ms = tau_ms/(3N)`.
+    When `--duration-mode truncate` returns a shorter actual duration than
+    requested, `n_tau` is adjusted down to the nearest whole value to match, and the
+    array is trimmed/zero-padded to exactly `n_tau_actual*3*N` steps to reconcile two
+    independent roundings (`dataset_spikes.bin_spike_times`'s own
+    `round(duration/dt)` vs. this function's `round(duration/tau_ms)`).
+
+    `m_X` (the per-elementary-step Bernoulli-presence probability the paper's own
+    scheme uses) is converted to an equivalent target rate in Hz
+    (`m_X * 1000 / dt_ms`) for `--rate-mode normalize`'s thinning target -- the
+    principled definition matching what the paper's own `m_X` implies at this `dt`.
+    """
+    if args.input_source == "random":
+        return None, n_tau
+
+    tau_ms = config["architecture"]["tau_ms"]
+    dt_ms = tau_ms / (3 * N)
+    m_X = config["architecture"]["m_X"]
+    target_rate_hz = m_X * 1000.0 / dt_ms
+    target_duration_ms = n_tau * tau_ms
+
+    external_activity, _n_x_actual, actual_duration_ms = _dataset_input.build_external_activity(
+        input_source=args.input_source,
+        dataset_root=str(args.dataset_root),
+        n_x_config=N,
+        channel_mapping="pool",
+        rate_mode=args.rate_mode,
+        duration_mode=args.duration_mode,
+        target_rate_hz=target_rate_hz,
+        target_duration_ms=target_duration_ms,
+        dt_ms=dt_ms,
+        seed=config["simulation"]["seed"],
+    )
+
+    n_tau_actual = max(1, round(actual_duration_ms / tau_ms))
+    n_steps_needed = n_tau_actual * 3 * N
+    if external_activity.shape[0] > n_steps_needed:
+        external_activity = external_activity[:n_steps_needed]
+    elif external_activity.shape[0] < n_steps_needed:
+        pad = np.zeros((n_steps_needed - external_activity.shape[0], N), dtype=bool)
+        external_activity = np.vstack([external_activity, pad])
+
+    return external_activity, n_tau_actual
 
 
 def _load_config(path: Path, use_full: bool, seed: int | None, reservoir: bool) -> dict:
@@ -145,7 +211,7 @@ def _current_traces(result: model.BinaryNetworkResult, post: str, config: dict) 
     return h
 
 
-def _sweep_panel_c(config: dict, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _sweep_panel_c(config: dict, rng: np.random.Generator, args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     N_values = config["_run"]["N_values"]
     # The config's raw `dev` n_tau (200) is tuned for fast unit tests, not for a
     # readable plot: with only ~200 samples, the correlation *estimate* itself has
@@ -162,10 +228,12 @@ def _sweep_panel_c(config: dict, rng: np.random.Generator) -> tuple[np.ndarray, 
     print(f"Panel C [{mode}]: correlation vs. N (n_tau={n_tau}, {n_repeats} repeat(s)/point)")
     pr_at_largest_N = None
     for N in N_values:
+        external_activity, n_tau_point = _build_dataset_external_activity(args, config, N, n_tau)
         r_reps, c_reps = [], []
         for _ in range(n_repeats):
             result = model.simulate(
-                N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous", input_p=input_p
+                N=N, n_tau=n_tau_point, config=config, rng=rng, sampling_rate="instantaneous", input_p=input_p,
+                external_activity=external_activity,
             )
             r_reps.append(_population_averaged_correlation(result.states_e, rng))
             c_reps.append(_population_averaged_correlation(_current_traces(result, "E", config), rng))
@@ -174,7 +242,17 @@ def _sweep_panel_c(config: dict, rng: np.random.Generator) -> tuple[np.ndarray, 
         c_values.append(c_mean)
         if N == N_values[-1]:
             pr_at_largest_N = dimensionality.participation_ratio(result.states_e)
-        print(f"  N={N:5d}   r={r_mean:.4f}   c={c_mean:.4f}")
+        silent_warning = ""
+        if result.states_e.std(axis=0).max() == 0.0:
+            # r=0.0 here means "no non-degenerate pairs found", not "decorrelation
+            # measured" -- with --input-source set, this is the network falling
+            # silent because the real dataset's channel density (fixed) can't keep
+            # up with m_X's implied per-bin rate (which scales *up* with N, since
+            # dt=tau/(3N) shrinks) -- see EXPERIMENTS.md's --input-source section.
+            # Not a bug and not fabricated data: the pooled channels just don't have
+            # enough real events at this N to drive the network at all.
+            silent_warning = "  [network silent -- r/c are not meaningful here, see EXPERIMENTS.md]"
+        print(f"  N={N:5d}   r={r_mean:.4f}   c={c_mean:.4f}{silent_warning}")
     print(
         f"  participation ratio at N={N_values[-1]}: {pr_at_largest_N:.1f} "
         f"(out of a max of {N_values[-1]}; higher = less redundant/more reservoir-like)"
@@ -205,13 +283,19 @@ def _plot_panel_c(N: np.ndarray, r: np.ndarray, c: np.ndarray, out_path: Path, t
     print(f"  wrote {out_path}")
 
 
-def _plot_panel_g(config: dict, rng: np.random.Generator, out_path: Path, n_pairs: int = 300) -> None:
+def _plot_panel_g(
+    config: dict, rng: np.random.Generator, args: argparse.Namespace, out_path: Path, n_pairs: int = 300
+) -> None:
     N = config["_run"]["N_values"][-1]
     n_tau = max(config["_run"]["n_tau"], 1000)
     input_p = config["_run"]["input_p"]
     mode = "reservoir (dense input)" if input_p is not None else "default"
     print(f"Panel G [{mode}]: correlation histogram (N={N}, n_tau={n_tau}, {n_pairs} EE pairs)")
-    result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous", input_p=input_p)
+    external_activity, n_tau = _build_dataset_external_activity(args, config, N, n_tau)
+    result = model.simulate(
+        N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="instantaneous", input_p=input_p,
+        external_activity=external_activity,
+    )
 
     matrix = result.states_e
     n_samples, N_actual = matrix.shape
@@ -251,7 +335,7 @@ def _plot_panel_g(config: dict, rng: np.random.Generator, out_path: Path, n_pair
     print(f"  wrote {out_path}")
 
 
-def _plot_panel_d(config: dict, rng: np.random.Generator, out_path: Path) -> None:
+def _plot_panel_d(config: dict, rng: np.random.Generator, args: argparse.Namespace, out_path: Path) -> None:
     N_values = config["_run"]["N_values"]
     N_small, N_large = N_values[0], N_values[-1]
     n_tau = config["_run"]["n_tau"]
@@ -261,7 +345,11 @@ def _plot_panel_d(config: dict, rng: np.random.Generator, out_path: Path) -> Non
 
     fig, axes = plt.subplots(2, 1, figsize=(6, 5), sharex=True)
     for ax, N in zip(axes, (N_small, N_large)):
-        result = model.simulate(N=N, n_tau=n_tau, config=config, rng=rng, sampling_rate="lagged", input_p=input_p)
+        external_activity, n_tau_point = _build_dataset_external_activity(args, config, N, n_tau)
+        result = model.simulate(
+            N=N, n_tau=n_tau_point, config=config, rng=rng, sampling_rate="lagged", input_p=input_p,
+            external_activity=external_activity,
+        )
 
         # discard the first ~1% of samples: the network starts from an all-zero state,
         # and that startup transient dominates the z-score (computed over the whole
@@ -295,7 +383,7 @@ def main() -> None:
         "--full", action="store_true",
         help="use the paper-exact settings (N up to 8192, n_tau=200,000) -- not practically runnable here, see module docstring",
     )
-    parser.add_argument("--out", type=Path, default=Path("results/experiment2"))
+    parser.add_argument("--out", type=Path, default=None, help="defaults to results/experiment2/{input-source}")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--reservoir", action="store_true",
@@ -306,9 +394,37 @@ def main() -> None:
             "scripts/explain_reservoir.py for details."
         ),
     )
+    parser.add_argument(
+        "--input-source", choices=["random", "nmnist", "dvsgesture"], default="random",
+        help="drive the X population with real event-camera data instead of synthetic Bernoulli input. Requires the `datasets` extra.",
+    )
+    parser.add_argument(
+        "--channel-mapping", choices=["pool", "native"], default="pool",
+        help="only 'pool' is supported here (default) -- see module docstring for why 'native' is rejected.",
+    )
+    parser.add_argument(
+        "--rate-mode", choices=["normalize", "native"], default="normalize",
+        help="'normalize': thin real events toward an m_X-equivalent target rate (default). 'native': use real event rates as-is.",
+    )
+    parser.add_argument(
+        "--duration-mode", choices=["concatenate", "truncate"], default="concatenate",
+        help="'concatenate': chain dataset samples to fill n_tau (default). 'truncate': shorten n_tau to one sample's native duration.",
+    )
+    parser.add_argument("--dataset-root", type=Path, default=Path("data"), help="where tonic caches/reads dataset files")
     args = parser.parse_args()
 
+    if args.channel_mapping == "native":
+        raise SystemExit(
+            "--channel-mapping native is not supported by experiment2_binary_network.py: "
+            "this model's binary network structurally couples N_E=N_I=N_X=N (the paper's "
+            "actual symmetric 3N construction, SOM p.18), so N_X can't be independently "
+            "overridden without deviating from the paper's model. Use "
+            "experiment3_spiking_network.py or experiment4_voltage_clamp.py instead, "
+            "which take independent N_E/N_I/N_X."
+        )
+
     config = _load_config(args.config, use_full=args.full, seed=args.seed, reservoir=args.reservoir)
+    args.out = args.out or Path(f"results/experiment2/{args.input_source}")
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(config["simulation"]["seed"])
     suffix = "_reservoir" if args.reservoir else ""
@@ -324,12 +440,12 @@ def main() -> None:
 
     t_start = time.time()
 
-    N, r, c = _sweep_panel_c(config, rng)
+    N, r, c = _sweep_panel_c(config, rng, args)
     _plot_panel_c(N, r, c, out_path=args.out / f"fig2C_correlation_vs_N{suffix}.png", title_suffix=title_suffix)
 
-    _plot_panel_g(config, rng, out_path=args.out / f"fig2G_correlation_histogram{suffix}.png")
+    _plot_panel_g(config, rng, args, out_path=args.out / f"fig2G_correlation_histogram{suffix}.png")
 
-    _plot_panel_d(config, rng, out_path=args.out / f"fig2D_population_tracking{suffix}.png")
+    _plot_panel_d(config, rng, args, out_path=args.out / f"fig2D_population_tracking{suffix}.png")
 
     print(f"Done in {time.time() - t_start:.1f}s")
 

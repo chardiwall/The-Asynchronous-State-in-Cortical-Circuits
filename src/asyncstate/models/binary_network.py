@@ -142,6 +142,7 @@ def simulate(
     rng: np.random.Generator | None = None,
     sampling_rate: str = "instantaneous",
     input_p: float | None = None,
+    external_activity: np.ndarray | None = None,
 ) -> BinaryNetworkResult:
     """Run the asynchronous binary-network update for `n_tau` neuronal time constants
     (i.e. `n_tau * 3N` individual neuron updates), recording states at the sampling
@@ -157,6 +158,17 @@ def simulate(
     -- `None` (default) reproduces the paper's network exactly; a value like `1.0`
     builds the `--reservoir` dense-input variant. The recurrent dynamics/update rule
     below are completely unaffected either way.
+
+    `external_activity`, if given, is a precomputed boolean `(n_steps, N)` array (see
+    `asyncstate.inputs.dataset_spikes.bin_spike_times`, one channel per X neuron,
+    binned at `dt = tau/(3N)` -- window width `dt` *is* the "windowed presence check"
+    the design calls for) used in place of the `z < m_X` random draw whenever an X
+    neuron is the one picked for update -- this is how a real event-camera dataset
+    drives the network instead of the paper's synthetic Bernoulli external input
+    (Experiment 2's `--input-source nmnist`/`--input-source dvsgesture`, `pool`
+    channel-mapping only -- see EXPERIMENTS.md for why `native` isn't offered here).
+    `None` (default) is byte-for-byte identical to the pre-existing `z < m_X` behavior,
+    and skips generating `x_draws` entirely (nothing needs it).
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
@@ -179,7 +191,7 @@ def simulate(
 
     pop_choice = rng.integers(0, 3, size=n_steps)  # 0=E, 1=I, 2=X
     idx_choice = rng.integers(0, N, size=n_steps)
-    x_draws = rng.random(n_steps)
+    x_draws = None if external_activity is not None else rng.random(n_steps)
 
     states_e_rec = []
     states_i_rec = []
@@ -190,7 +202,10 @@ def simulate(
         pop = pop_choice[step]
         idx = idx_choice[step]
         if pop == 2:
-            sigma_x[idx] = 1.0 if x_draws[step] < m_X else 0.0
+            if external_activity is None:
+                sigma_x[idx] = 1.0 if x_draws[step] < m_X else 0.0
+            else:
+                sigma_x[idx] = 1.0 if external_activity[step, idx] else 0.0
         elif pop == 0:
             h = J_E_E[idx, :] @ sigma_e + J_E_I[idx, :] @ sigma_i + J_E_X[idx, :] @ sigma_x - theta
             sigma_e[idx] = 1.0 if h > 0 else 0.0

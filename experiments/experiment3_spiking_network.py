@@ -64,6 +64,16 @@ characteristics survive dense input; this finding is best read as "the dev-scale
 rate calibration hack is fragile to this manipulation," not "dense input breaks the
 spiking network's asynchronous state" -- the paper's own, unscaled full-scale
 parameters may not share this fragility, but `--full` is not runnable here to check.
+
+`--input-source {random, nmnist, dvsgesture}` (default `random`) replaces the X
+(external) population's drive with real event-camera data instead of the paper's
+synthetic Poisson process -- orthogonal to `--reservoir` (which only changes X's
+*wiring* density, not its *content*; the two can be combined). Requires the
+`datasets` extra installed (`pip install -e ".[datasets]"`). See EXPERIMENTS.md for
+the full narrative and `--channel-mapping`/`--rate-mode`/`--duration-mode`/
+`--dataset-root`'s help text below for the per-run hyperparameters. Output PNGs land
+in a subdirectory per input source: `--out` defaults to
+`results/experiment3/{input-source}`.
 """
 from __future__ import annotations
 
@@ -81,6 +91,7 @@ import yaml
 from asyncstate.metrics import activity, correlation, dimensionality
 from asyncstate.models import coba_network as model
 
+import _dataset_input
 from _reservoir_diagnostics import print_reservoir_input_drive_diagnostic
 
 
@@ -263,7 +274,7 @@ def main() -> None:
         "--full", action="store_true",
         help="use the paper-exact settings (N_E=4000 etc., 50s) -- not practically runnable here, see module docstring",
     )
-    parser.add_argument("--out", type=Path, default=Path("results/experiment3"))
+    parser.add_argument("--out", type=Path, default=None, help="defaults to results/experiment3/{input-source}")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--reservoir", action="store_true",
@@ -274,15 +285,53 @@ def main() -> None:
             "docstring / scripts/explain_reservoir.py for details."
         ),
     )
+    parser.add_argument(
+        "--input-source", choices=["random", "nmnist", "dvsgesture"], default="random",
+        help="drive the X population with real event-camera data instead of synthetic Poisson input. Requires the `datasets` extra.",
+    )
+    parser.add_argument(
+        "--channel-mapping", choices=["pool", "native"], default="pool",
+        help="'pool': dataset channels spatially pooled down to config N_X (default). 'native': N_X overridden to the dataset's raw channel count.",
+    )
+    parser.add_argument(
+        "--rate-mode", choices=["normalize", "native"], default="normalize",
+        help="'normalize': thin real events toward the config's target external rate (default). 'native': use real event rates as-is.",
+    )
+    parser.add_argument(
+        "--duration-mode", choices=["concatenate", "truncate"], default="concatenate",
+        help="'concatenate': chain dataset samples to fill the simulation duration (default). 'truncate': shorten the simulation to one sample's native duration.",
+    )
+    parser.add_argument("--dataset-root", type=Path, default=Path("data"), help="where tonic caches/reads dataset files")
     args = parser.parse_args()
 
     config, duration_s, input_p = _load_config(
         args.config, use_full=args.full, seed=args.seed, reservoir=args.reservoir
     )
-    args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(config["simulation"]["seed"])
     suffix = "_reservoir" if args.reservoir else ""
     title_suffix = " [reservoir]" if args.reservoir else ""
+
+    external_activity = None
+    if args.input_source != "random":
+        print(f"Loading {args.input_source} dataset input (channel_mapping={args.channel_mapping}, rate_mode={args.rate_mode}, duration_mode={args.duration_mode})...")
+        external_activity, n_x_actual, actual_duration_ms = _dataset_input.build_external_activity(
+            input_source=args.input_source,
+            dataset_root=str(args.dataset_root),
+            n_x_config=config["population_sizes"]["N_X"],
+            channel_mapping=args.channel_mapping,
+            rate_mode=args.rate_mode,
+            duration_mode=args.duration_mode,
+            target_rate_hz=config["external_input"]["rate_hz"],
+            target_duration_ms=duration_s * 1000.0,
+            dt_ms=config["integration"]["dt_ms"],
+            seed=config["simulation"]["seed"],
+        )
+        config["population_sizes"]["N_X"] = n_x_actual
+        duration_s = actual_duration_ms / 1000.0
+        print(f"  N_X={n_x_actual}, duration={duration_s:.3f}s")
+
+    args.out = args.out or Path(f"results/experiment3/{args.input_source}")
+    args.out.mkdir(parents=True, exist_ok=True)
 
     # `net_reservoir`, if built below, is reused for the actual run further down
     # (`model.simulate(..., net=net_reservoir)`) instead of building an equivalent
@@ -309,7 +358,10 @@ def main() -> None:
         f"Panel A-B [{mode}]: network simulation "
         f"(N_E={pop['N_E']}, N_I={pop['N_I']}, N_X={pop['N_X']}, duration={duration_s}s)"
     )
-    result = model.simulate(config, duration_s=duration_s, rng=rng, input_p=input_p, net=net_reservoir)
+    result = model.simulate(
+        config, duration_s=duration_s, rng=rng, input_p=input_p, net=net_reservoir,
+        external_activity=external_activity,
+    )
     rate_e = float(np.mean([len(s) for s in result.spikes_e])) / duration_s
     rate_i = float(np.mean([len(s) for s in result.spikes_i])) / duration_s
     print(f"  mean rate: E={rate_e:.2f} spk/s (paper: ~1), I={rate_i:.2f} spk/s (paper: ~3.6)")
