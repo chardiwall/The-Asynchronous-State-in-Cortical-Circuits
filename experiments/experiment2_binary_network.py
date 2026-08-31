@@ -171,31 +171,13 @@ def _population_averaged_correlation(
     binary states) and current correlation (reconstructed current traces). Absolute
     value because the population-averaged correlation is used here purely as a
     magnitude to compare against the 1/sqrt(N)/1/N scaling reference lines on a log
-    plot; pairs with a zero-variance column (a neuron that never changed state in the
-    recorded samples) are skipped rather than producing a NaN.
+    plot.
     """
-    n_samples, N = matrix.shape
-    max_possible_pairs = N * (N - 1) // 2
-    n_pairs = min(max_pairs, max_possible_pairs)
-
-    corrs = []
-    seen = set()
-    attempts = 0
-    while len(corrs) < n_pairs and attempts < 20 * n_pairs:
-        attempts += 1
-        i, j = rng.integers(0, N, size=2)
-        if i == j:
-            continue
-        key = (min(i, j), max(i, j))
-        if key in seen:
-            continue
-        seen.add(key)
-        a, b = matrix[:, i], matrix[:, j]
-        if a.std() == 0 or b.std() == 0:
-            continue
-        corrs.append(correlation.correlation_coefficient(a, b))
-
-    return float(np.mean(np.abs(corrs))) if corrs else 0.0
+    N = matrix.shape[1]
+    corrs = correlation.sample_pairwise_correlations(
+        get_trace=lambda i: matrix[:, i], n_items=N, rng=rng, max_pairs=max_pairs,
+    )
+    return float(np.mean(np.abs(corrs))) if corrs.size else 0.0
 
 
 def _current_traces(result: model.BinaryNetworkResult, post: str, config: dict) -> np.ndarray:
@@ -298,26 +280,10 @@ def _plot_panel_g(
     )
 
     matrix = result.states_e
-    n_samples, N_actual = matrix.shape
-    max_possible_pairs = N_actual * (N_actual - 1) // 2
-    n_pairs = min(n_pairs, max_possible_pairs)
-    corrs = []
-    seen = set()
-    attempts = 0
-    while len(corrs) < n_pairs and attempts < 20 * n_pairs:
-        attempts += 1
-        i, j = rng.integers(0, N_actual, size=2)
-        if i == j:
-            continue
-        key = (min(i, j), max(i, j))
-        if key in seen:
-            continue
-        seen.add(key)
-        a, b = matrix[:, i], matrix[:, j]
-        if a.std() == 0 or b.std() == 0:
-            continue
-        corrs.append(correlation.correlation_coefficient(a, b))
-    corrs = np.asarray(corrs)
+    N_actual = matrix.shape[1]
+    corrs = correlation.sample_pairwise_correlations(
+        get_trace=lambda i: matrix[:, i], n_items=N_actual, rng=rng, max_pairs=n_pairs,
+    )
     print(f"  mean r = {corrs.mean():+.4f}   std r = {corrs.std():.4f}  (n={len(corrs)} pairs)")
 
     fig, ax = plt.subplots(figsize=(4.5, 4))

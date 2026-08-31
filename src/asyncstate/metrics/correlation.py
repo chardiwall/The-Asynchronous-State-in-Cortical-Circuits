@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+from typing import Callable
+
 import numpy as np
 
 from asyncstate.metrics import activity as _activity
@@ -30,6 +32,46 @@ def correlation_coefficient(activity_i: np.ndarray, activity_j: np.ndarray) -> f
     cov_aa = np.mean(da * da)
     cov_bb = np.mean(db * db)
     return float(cov_ab / np.sqrt(cov_aa * cov_bb))
+
+
+def sample_pairwise_correlations(
+    get_trace: Callable[[int], np.ndarray],
+    n_items: int,
+    rng: np.random.Generator,
+    max_pairs: int = 200,
+) -> np.ndarray:
+    """Correlation coefficients (eq. 35-37) for up to `max_pairs` distinct random
+    pairs drawn from `n_items` traces, where `get_trace(i)` returns trace `i`
+    (e.g. a matrix column or a list element). Pairs where either trace has zero
+    variance are skipped rather than producing a NaN. Returns an array of length
+    `min(max_pairs, n_items*(n_items-1)/2)`, possibly shorter if too many sampled
+    pairs turn out to be zero-variance.
+
+    Used for the "population-averaged pairwise correlation" figures throughout the
+    paper (e.g. Fig. 2C/G, Fig. 3B): a Monte Carlo estimate over pairs rather than
+    an exhaustive N^2 computation, since N can be in the thousands.
+    """
+    max_possible_pairs = n_items * (n_items - 1) // 2
+    n_pairs = min(max_pairs, max_possible_pairs)
+
+    corrs = []
+    seen = set()
+    attempts = 0
+    while len(corrs) < n_pairs and attempts < 20 * n_pairs:
+        attempts += 1
+        i, j = rng.integers(0, n_items, size=2)
+        if i == j:
+            continue
+        key = (min(i, j), max(i, j))
+        if key in seen:
+            continue
+        seen.add(key)
+        a, b = get_trace(i), get_trace(j)
+        if a.std() == 0 or b.std() == 0:
+            continue
+        corrs.append(correlation_coefficient(a, b))
+
+    return np.asarray(corrs, dtype=float)
 
 
 def _jitter_spike_train(spike_train: np.ndarray, dt: float, jitter_std: float, rng: np.random.Generator) -> np.ndarray:

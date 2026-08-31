@@ -66,6 +66,39 @@ def test_jitter_correction_removes_a_slow_shared_drift():
     assert abs(r_jitter) < 0.05    # jitter correction (eq. 38-40) removes it
 
 
+def test_sample_pairwise_correlations_matches_manual_pearson_on_a_matrix():
+    rng = np.random.default_rng(5)
+    matrix = rng.normal(size=(500, 6))
+    matrix[:, 1] = 2.0 * matrix[:, 0]  # force one perfectly-correlated pair
+
+    corrs = correlation.sample_pairwise_correlations(
+        get_trace=lambda i: matrix[:, i], n_items=6, rng=np.random.default_rng(0), max_pairs=1000,
+    )
+    max_possible_pairs = 6 * 5 // 2
+    assert corrs.size == max_possible_pairs  # all pairs fit under max_pairs, none zero-variance
+    assert np.isclose(corrs, 1.0).any()  # the forced pair (0, 1) is in there
+
+
+def test_sample_pairwise_correlations_skips_zero_variance_traces():
+    traces = [np.zeros(100), np.arange(100.0), np.zeros(100)]
+    corrs = correlation.sample_pairwise_correlations(
+        get_trace=lambda i: traces[i], n_items=3, rng=np.random.default_rng(1), max_pairs=10,
+    )
+    # only 1 of the 3 possible pairs (traces[1] against either zero trace) is
+    # non-degenerate, and it involves a zero-variance partner too -- all pairs
+    # touch a constant trace, so nothing survives.
+    assert corrs.size == 0
+
+
+def test_sample_pairwise_correlations_respects_max_pairs():
+    rng = np.random.default_rng(6)
+    matrix = rng.normal(size=(200, 50))
+    corrs = correlation.sample_pairwise_correlations(
+        get_trace=lambda i: matrix[:, i], n_items=50, rng=rng, max_pairs=25,
+    )
+    assert corrs.size == 25
+
+
 def test_significance_pvalue_for_independent_trains_is_usually_not_significant():
     rng = np.random.default_rng(4)
     dt, T, duration_s = 0.001, 0.05, 60.0

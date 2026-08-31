@@ -224,24 +224,9 @@ def _plot_panel_b(
             s[idx] = 1.0
         activities.append(activity.local_activity(s, dt=dt_s, kernel=kernel))
 
-    n_pairs = min(max_pairs, n_e * (n_e - 1) // 2)
-    corrs = []
-    seen = set()
-    attempts = 0
-    while len(corrs) < n_pairs and attempts < 20 * n_pairs:
-        attempts += 1
-        i, j = rng.integers(0, n_e, size=2)
-        if i == j:
-            continue
-        key = (min(i, j), max(i, j))
-        if key in seen:
-            continue
-        seen.add(key)
-        a, b = activities[i], activities[j]
-        if a.std() == 0 or b.std() == 0:
-            continue
-        corrs.append(correlation.correlation_coefficient(a, b))
-    corrs = np.asarray(corrs)
+    corrs = correlation.sample_pairwise_correlations(
+        get_trace=lambda i: activities[i], n_items=n_e, rng=rng, max_pairs=max_pairs,
+    )
     if corrs.size == 0:
         print("  no non-degenerate EE pairs found (network may be silent) -- skipping panel B")
         return
