@@ -1,10 +1,10 @@
-"""Tests for asyncstate.models.fig1_feedforward_lif (SOM p.19, Fig. 1 main text)."""
+"""Tests for asyncstate.models.pairwise_lif (SOM p.19, Fig. 1 main text; Experiment 1)."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from asyncstate.models import fig1_feedforward_lif as model
+from asyncstate.models import pairwise_lif as model
 
 BASE_CONFIG = {
     "neuron": {"tau_m_ms": 10.0, "theta_mV": 20.0, "v_reset_mV": 10.0, "t_refrac_ms": 2.0},
@@ -33,7 +33,7 @@ def test_calibrated_epsp_hits_the_target_peak_in_the_full_simulation():
 def test_output_correlation_increases_with_shared_input_fraction():
     from asyncstate.metrics import activity, correlation
 
-    def output_corr(result: model.Fig1Result, duration_s: float, dt: float = 0.001, T: float = 0.05) -> float:
+    def output_corr(result: model.PairwiseLifResult, duration_s: float, dt: float = 0.001, T: float = 0.05) -> float:
         n_bins = int(duration_s / dt)
         kernel = activity.square_kernel(T=T, dt=dt)
         acts = []

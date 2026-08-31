@@ -63,7 +63,7 @@ integration:
 # elides intermediate values, and the given numbers are NOT a clean arithmetic or
 # geometric progression, so the full list cannot be reconstructed exactly from the
 # source. Rather than fabricate a fake "exact" list, the I_app grid actually used here
-# is derived programmatically (see asyncstate.models.fig3_coba_network.
+# is derived programmatically (see asyncstate.models.coba_network.
 # derive_voltage_clamp_currents) from the passive steady-state relation
 # V_ss = VL + I_app / gL, targeting the holding potentials below (anchored at the two
 # reversal potentials and rest, matching the documented range and the x-axis of

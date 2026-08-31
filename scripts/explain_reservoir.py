@@ -1,14 +1,15 @@
 """Detailed, side-by-side explanation of `--reservoir` mode.
 
-`--reservoir` (available on `run_fig2.py`/`run_fig3.py`) replaces the input pathway
-(X->E, X->I) with a dense, ESN-style `W_in`-equivalent (every external neuron
-connects to every recurrent neuron) instead of the paper's own sparse (p=0.2),
-population-structured input projection -- the recurrent E-E/E-I/I-E/I-I network and
-the neuron/synapse dynamics are completely untouched. See the plan doc and each
-script's module docstring for the full due-diligence rationale; this script is a
-runnable, concrete demonstration of the claims made there, not just prose.
+`--reservoir` (available on Experiment 2's `experiment2_binary_network.py` and
+Experiment 3/4's `experiment3_spiking_network.py`/`experiment4_voltage_clamp.py`)
+replaces the input pathway (X->E, X->I) with a dense, ESN-style `W_in`-equivalent
+(every external neuron connects to every recurrent neuron) instead of the paper's own
+sparse (p=0.2), population-structured input projection -- the recurrent
+E-E/E-I/I-E/I-I network and the neuron/synapse dynamics are completely untouched. See
+each experiment script's module docstring for the full due-diligence rationale; this
+script is a runnable, concrete demonstration of the claims made there, not just prose.
 
-For one model (`--model fig2` or `--model fig3`), builds both a standard network and
+For one model (`--model binary` or `--model coba`), builds both a standard network and
 its `--reservoir` counterpart *from the same seed* and prints:
   1. Proof the recurrent connectivity/weights are bit-for-bit identical between the
      two modes -- the "only the input pathway changes" guarantee, checked directly.
@@ -16,21 +17,24 @@ its `--reservoir` counterpart *from the same seed* and prints:
      per-synapse weight, and the resulting mean aggregate input drive per neuron
      (should match between modes -- that's what the weight rescale is for) and the
      mean sum-of-squared weights (sets fluctuation size -- will NOT match; see
-     run_fig3.py's module docstring for why this matters at dev scale).
+     experiment3_spiking_network.py's module docstring for why this matters at dev
+     scale).
   3. The shared-input-fraction argument in concrete numbers for the loaded config
-     (Fig. 1's own "output correlation grows with shared fraction" mechanism, now
-     numerically at its maximum).
+     (Experiment 1's own "output correlation grows with shared fraction" mechanism,
+     now numerically at its maximum).
   4. A short simulation in both modes, reporting mean activity/firing rate,
      population-averaged correlation, and participation ratio (effective
-     dimensionality) -- the same headline diagnostics `run_fig2/3.py --reservoir`
-     report, without needing to run the full panel sweep.
+     dimensionality) -- the same headline diagnostics
+     `experiment2_binary_network.py --reservoir`/`experiment3_spiking_network.py
+     --reservoir` report, without needing to run the full panel sweep.
 
-    python scripts/explain_reservoir.py --model fig2
-    python scripts/explain_reservoir.py --model fig3
+    python scripts/explain_reservoir.py --model binary
+    python scripts/explain_reservoir.py --model coba
 
 Always runs at a fixed, fast, illustrative scale -- this is a diagnostic/explanatory
-tool, not a reproduction script (see run_fig2.py/run_fig3.py for the actual Fig. 2/3
-panel reproductions, which is what its numbers here should agree with).
+tool, not a reproduction script (see experiment2_binary_network.py/
+experiment3_spiking_network.py for the actual Experiment 2/3 panel reproductions,
+which is what its numbers here should agree with).
 """
 from __future__ import annotations
 
@@ -41,13 +45,8 @@ import numpy as np
 import yaml
 
 from asyncstate.metrics import activity, correlation, dimensionality
-from asyncstate.models import fig2_binary_network
-from asyncstate.models import fig3_coba_network
-
-# Mirrors run_fig3.py's DEV_CONDUCTANCE_SCALE -- see that script's docstring for the
-# full rationale (dev-scale N_E=100 needs a conductance boost to spike at all, since
-# the SOM's conductances are calibrated for N_E=4000).
-FIG3_DEV_CONDUCTANCE_SCALE = 7.0
+from asyncstate.models import binary_network
+from asyncstate.models import coba_network
 
 
 def _section(title: str) -> None:
@@ -84,20 +83,20 @@ def _activity_matrix(spikes_list: list[np.ndarray], duration_s: float, dt: float
     return np.column_stack(columns)
 
 
-def explain_fig2(config_path: Path, seed: int) -> None:
+def explain_binary(config_path: Path, seed: int) -> None:
     raw = yaml.safe_load(config_path.read_text())
     N = raw["network_sizes"]["dev"]["N"][-1]
     n_tau = max(raw["simulation"]["dev"]["n_tau"], 1000)
     p = raw["architecture"]["p"]
     config = {**raw, "simulation": {**raw["simulation"], "seed": seed}}
 
-    print(f"Fig. 2 binary network -- reservoir explanation (N={N}, recurrent p={p:g}, n_tau={n_tau})")
+    print(f"Experiment 2 binary network -- reservoir explanation (N={N}, recurrent p={p:g}, n_tau={n_tau})")
 
     _section("1. Recurrent connectivity/weights: identical with vs. without --reservoir?")
     rng = np.random.default_rng(seed)
-    J_default = fig2_binary_network.build_connectivity(N, config, rng)
+    J_default = binary_network.build_connectivity(N, config, rng)
     rng = np.random.default_rng(seed)
-    J_reservoir = fig2_binary_network.build_connectivity(N, config, rng, input_p=1.0)
+    J_reservoir = binary_network.build_connectivity(N, config, rng, input_p=1.0)
     for key in (("E", "E"), ("E", "I"), ("I", "E"), ("I", "I")):
         print(f"  {key}: identical = {np.array_equal(J_default[key], J_reservoir[key])}")
 
@@ -121,7 +120,7 @@ def explain_fig2(config_path: Path, seed: int) -> None:
     _section("4. Short simulation: headline diagnostics")
     for label, input_p in (("default  ", None), ("reservoir", 1.0)):
         rng = np.random.default_rng(seed)
-        result = fig2_binary_network.simulate(N=N, n_tau=n_tau, config=config, rng=rng, input_p=input_p)
+        result = binary_network.simulate(N=N, n_tau=n_tau, config=config, rng=rng, input_p=input_p)
         pr = dimensionality.participation_ratio(result.states_e)
         rng_pairs = np.random.default_rng(seed + 1)
         mean_abs_r = _mean_abs_pairwise_correlation(result.states_e, rng_pairs)
@@ -131,14 +130,14 @@ def explain_fig2(config_path: Path, seed: int) -> None:
         )
 
 
-def explain_fig3(config_path: Path, seed: int) -> None:
+def explain_coba(config_path: Path, seed: int) -> None:
     raw = yaml.safe_load(config_path.read_text())
     dev = raw["simulation"]["dev"]
     pop_sizes = {"N_E": dev["N_E"], "N_I": dev["N_I"], "N_X": dev["N_X"]}
     duration_s = dev["duration_s"]
     p = raw["connectivity"]["p"]
     g_keys = ("g_EE_nS", "g_EI_nS", "g_IE_nS", "g_II_nS", "g_EX_nS", "g_IX_nS")
-    synapse = {**raw["synapse"], **{k: raw["synapse"][k] * FIG3_DEV_CONDUCTANCE_SCALE for k in g_keys}}
+    synapse = {**raw["synapse"], **{k: raw["synapse"][k] * coba_network.DEV_CONDUCTANCE_SCALE for k in g_keys}}
     config = {
         **raw,
         "population_sizes": pop_sizes,
@@ -147,16 +146,16 @@ def explain_fig3(config_path: Path, seed: int) -> None:
     }
 
     print(
-        f"Fig. 3 COBA network -- reservoir explanation "
+        f"Experiments 3/4 COBA network -- reservoir explanation "
         f"(N_E={pop_sizes['N_E']}, N_I={pop_sizes['N_I']}, N_X={pop_sizes['N_X']}, recurrent p={p:g}, "
-        f"conductances x{FIG3_DEV_CONDUCTANCE_SCALE} dev-scale compensation)"
+        f"conductances x{coba_network.DEV_CONDUCTANCE_SCALE} dev-scale compensation)"
     )
 
     _section("1. Recurrent connectivity/weights: identical with vs. without --reservoir?")
     rng = np.random.default_rng(seed)
-    net_default = fig3_coba_network.build_network(config, rng)
+    net_default = coba_network.build_network(config, rng)
     rng = np.random.default_rng(seed)
-    net_reservoir = fig3_coba_network.build_network(config, rng, input_p=1.0)
+    net_reservoir = coba_network.build_network(config, rng, input_p=1.0)
     for key in (("E", "E"), ("E", "I"), ("I", "E"), ("I", "I")):
         P_default, P_reservoir = net_default["proj"][key], net_reservoir["proj"][key]
         identical = (
@@ -182,7 +181,8 @@ def explain_fig3(config_path: Path, seed: int) -> None:
     print(
         "  mean aggregate drive should match between modes (mean-preserving rescale); "
         "mean sum(g^2) will NOT (falls ~with the density increase -- sets fluctuation "
-        "size, see run_fig3.py's module docstring for why this matters at dev scale)."
+        "size, see experiment3_spiking_network.py's module docstring for why this "
+        "matters at dev scale)."
     )
 
     _section("3. Shared-input-fraction argument, in numbers")
@@ -194,7 +194,7 @@ def explain_fig3(config_path: Path, seed: int) -> None:
     _section("4. Short simulation: headline diagnostics")
     for label, input_p in (("default  ", None), ("reservoir", 1.0)):
         rng = np.random.default_rng(seed)
-        result = fig3_coba_network.simulate(config, duration_s=duration_s, rng=rng, input_p=input_p)
+        result = coba_network.simulate(config, duration_s=duration_s, rng=rng, input_p=input_p)
         rate_e = float(np.mean([len(s) for s in result.spikes_e])) / duration_s
         rate_i = float(np.mean([len(s) for s in result.spikes_i])) / duration_s
         matrix = _activity_matrix(result.spikes_e, duration_s)
@@ -209,17 +209,17 @@ def explain_fig3(config_path: Path, seed: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", choices=["fig2", "fig3"], required=True)
-    parser.add_argument("--config", type=Path, default=None, help="defaults to configs/fig2_binary_network.yaml or configs/fig3_coba_network.yaml")
+    parser.add_argument("--model", choices=["binary", "coba"], required=True)
+    parser.add_argument("--config", type=Path, default=None, help="defaults to configs/experiment2_binary_network.yaml or configs/coba_network.yaml")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
-    config_path = args.config or Path(f"configs/{'fig2_binary_network' if args.model == 'fig2' else 'fig3_coba_network'}.yaml")
+    config_path = args.config or Path(f"configs/{'experiment2_binary_network' if args.model == 'binary' else 'coba_network'}.yaml")
 
-    if args.model == "fig2":
-        explain_fig2(config_path, args.seed)
+    if args.model == "binary":
+        explain_binary(config_path, args.seed)
     else:
-        explain_fig3(config_path, args.seed)
+        explain_coba(config_path, args.seed)
 
 
 if __name__ == "__main__":

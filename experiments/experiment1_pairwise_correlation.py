@@ -1,8 +1,14 @@
-"""CLI entry point for the Fig. 1 reproduction.
+"""CLI entry point for Experiment 1: analytical model of pairwise correlation vs.
+shared/correlated input (Fig. 1 in the paper).
 
-    python scripts/run_fig1.py [--config configs/fig1_feedforward_lif.yaml] [--full]
+    python experiments/experiment1_pairwise_correlation.py [--config configs/experiment1_pairwise_lif.yaml] [--full]
 
-Produces four PNGs in `--out` (default `results/fig1/`):
+Objective: show that when a postsynaptic pair receives only excitatory shared/
+correlated inputs, weak input correlations get strongly amplified into output
+correlations -- but when both E and I inputs are correlated together, the E and I
+contributions to synaptic current cancel each other, producing a decorrelating effect.
+
+Produces four PNGs in `--out` (default `results/experiment1/`):
   - fig1B_shared_fraction.png : current correlation `c` and output spike correlation
     `r_out` vs. shared-input fraction `p` (Fig. 1B).
   - fig1E_input_correlation.png : same, vs. input correlation `r_in` at fixed p=0.2,
@@ -29,7 +35,7 @@ import numpy as np
 import yaml
 
 from asyncstate.metrics import activity, correlation
-from asyncstate.models import fig1_feedforward_lif as model
+from asyncstate.models import pairwise_lif as model
 
 
 def _load_config(path: Path, use_full: bool, seed: int | None) -> dict:
@@ -65,7 +71,7 @@ def _spike_correlation(
     return correlation.correlation_coefficient(to_activity(spikes_a), to_activity(spikes_b))
 
 
-def _current_correlation(result: model.Fig1Result, config: dict) -> float:
+def _current_correlation(result: model.PairwiseLifResult, config: dict) -> float:
     """Current correlation c (Fig. 1B/E dashed line): Pearson correlation of the two
     cells' net synaptic drive traces, reconstructed from the same trial's input spike
     trains via `simulate_single_trial_traces`."""
@@ -175,7 +181,7 @@ def _plot_panel_e(
 
 
 def _plot_example_trial(
-    result: model.Fig1Result,
+    result: model.PairwiseLifResult,
     config: dict,
     with_inhibition: bool,
     title: str,
@@ -228,24 +234,25 @@ def _plot_example_trial(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, default=Path("configs/fig1_feedforward_lif.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/experiment1_pairwise_lif.yaml"))
     parser.add_argument(
         "--full", action="store_true",
         help="use the paper-exact simulation length (SOM: L=10,000 s/point) -- slow, tens of minutes",
     )
-    parser.add_argument("--out", type=Path, default=Path("results/fig1"))
+    parser.add_argument("--out", type=Path, default=Path("results/experiment1"))
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--reservoir", action="store_true",
-        help="not applicable to Fig. 1 -- there is no recurrent network here to replace (see scripts/run_fig2.py/run_fig3.py)",
+        help="not applicable to Experiment 1 -- there is no recurrent network here to replace (see experiment2_binary_network.py/experiment3_spiking_network.py)",
     )
     args = parser.parse_args()
 
     if args.reservoir:
         raise SystemExit(
-            "--reservoir is not applicable to run_fig1.py: the Fig. 1 model is a "
-            "feed-forward pair of neurons with no recurrent network to replace with "
-            "a reservoir. Use --reservoir with run_fig2.py or run_fig3.py instead, "
+            "--reservoir is not applicable to experiment1_pairwise_correlation.py: the "
+            "Experiment 1 model is a feed-forward pair of neurons with no recurrent "
+            "network to replace with a reservoir. Use --reservoir with "
+            "experiment2_binary_network.py or experiment3_spiking_network.py instead, "
             "which have an actual recurrent E/I network."
         )
 

@@ -1,8 +1,14 @@
-"""CLI entry point for the Fig. 2 reproduction.
+"""CLI entry point for Experiment 2: binary recurrent network simulation (Fig. 2 in
+the paper).
 
-    python scripts/run_fig2.py [--config configs/fig2_binary_network.yaml] [--full]
+    python experiments/experiment2_binary_network.py [--config configs/experiment2_binary_network.yaml] [--full]
 
-Produces three PNGs in `--out` (default `results/fig2/`):
+Objective: test whether decorrelation can emerge spontaneously from network dynamics
+(rather than being hand-tuned), by showing that E and I population activity
+dynamically "track" each other with a small lag, producing near-zero mean firing
+correlation (r-bar) that scales as 1/N.
+
+Produces three PNGs in `--out` (default `results/experiment2/`):
   - fig2C_correlation_vs_N.png : population-averaged firing correlation `r` (open
     squares) and total current correlation `c` (filled squares) vs. network size N,
     log-log, with 1/sqrt(N) and 1/N reference lines -- the paper's headline result for
@@ -43,8 +49,8 @@ paper's own sparse (p=0.2), population-structured input projection -- the recurr
 E-E/E-I/I-E/I-I network is completely untouched (same connectivity probability, same
 weights, same neuron dynamics). Per-synapse input weight is rescaled so the
 *aggregate* expected input drive per neuron is unchanged; see
-`asyncstate.models.fig2_binary_network.build_connectivity`'s docstring and the plan
-doc for the full rationale (short version: dense input wiring means every neuron
+`asyncstate.models.binary_network.build_connectivity`'s docstring for the full
+rationale (short version: dense input wiring means every neuron
 shares 100% of its input instead of 20%, which is the single most
 input-correlation-adversarial condition this framework can construct while leaving
 the paper's own decorrelation mechanism untouched -- see also
@@ -67,13 +73,14 @@ import numpy as np
 import yaml
 
 from asyncstate.metrics import correlation, dimensionality
-from asyncstate.models import fig2_binary_network as model
+from asyncstate.models import binary_network as model
 
 
 def _load_config(path: Path, use_full: bool, seed: int | None, reservoir: bool) -> dict:
     """Load the YAML config and normalize the dev/full split (network sizes,
     n_tau, repeat count) into flat values the sweep functions below use directly --
-    mirrors `run_fig1.py`'s `simulation.{dev,full}.length_s` normalization."""
+    mirrors `experiment1_pairwise_correlation.py`'s `simulation.{dev,full}.length_s`
+    normalization."""
     raw = yaml.safe_load(path.read_text())
     key = "full" if use_full else "dev"
     sim = raw["simulation"]
@@ -125,7 +132,7 @@ def _population_averaged_correlation(
     return float(np.mean(np.abs(corrs))) if corrs else 0.0
 
 
-def _current_traces(result: model.Fig2Result, post: str, config: dict) -> np.ndarray:
+def _current_traces(result: model.BinaryNetworkResult, post: str, config: dict) -> np.ndarray:
     """Reconstruct the total input current to every neuron in population `post`
     ('E' or 'I') at every recorded sample (SOM eq. 7-8), from the raw states and the
     connectivity `simulate` now returns alongside them. Shape (n_samples, N)."""
@@ -283,12 +290,12 @@ def _plot_panel_d(config: dict, rng: np.random.Generator, out_path: Path) -> Non
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, default=Path("configs/fig2_binary_network.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/experiment2_binary_network.yaml"))
     parser.add_argument(
         "--full", action="store_true",
         help="use the paper-exact settings (N up to 8192, n_tau=200,000) -- not practically runnable here, see module docstring",
     )
-    parser.add_argument("--out", type=Path, default=Path("results/fig2"))
+    parser.add_argument("--out", type=Path, default=Path("results/experiment2"))
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--reservoir", action="store_true",

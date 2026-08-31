@@ -13,6 +13,35 @@ import numpy as np
 from asyncstate.metrics.activity import mean_rate
 
 
+def lagged_products(a: np.ndarray, b: np.ndarray, dt: float, max_lag: float) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Shared sliding-lag mechanics: element-wise product of `a` and `b` shifted by
+    each lag `tau` in `[-max_lag, max_lag]` (step `dt`).
+
+    Returns `(lags, products)` -- `lags` is 1-D (same time units as `dt`/`max_lag`);
+    `products[k]` is the element-wise product array at `lags[k]`, shrinking near the
+    edges of `[-max_lag, max_lag]` the same way an autocorrelation window does (no
+    padding/wraparound). This is the part of a lag sweep two different reductions
+    both need: `ccg` below sums each `products[k]` and divides by a fixed
+    rate-based normalization (eq. 42); a continuous-signal cross-covariance (e.g.
+    `experiments/experiment4_voltage_clamp.py`'s membrane-voltage CCG) instead takes
+    each `products[k]`'s own mean. Factored out so a fix to the lag/shift logic here
+    (an off-by-one in `n_lag`, a sign convention on the shift) benefits both callers
+    instead of only whichever one gets patched.
+    """
+    L = len(a)
+    n_lag = int(round(max_lag / dt))
+    lag_samples = np.arange(-n_lag, n_lag + 1)
+    products = []
+    for m in lag_samples:
+        if m >= 0:
+            prod = a[: L - m] * b[m:] if m > 0 else a * b
+        else:
+            shift = -m
+            prod = a[shift:] * b[: L - shift]
+        products.append(prod)
+    return lag_samples * dt, products
+
+
 def ccg(
     spike_train_i: np.ndarray,
     spike_train_j: np.ndarray,
@@ -31,18 +60,8 @@ def ccg(
     nu_j = mean_rate(s_j, dt)
     norm = dt**2 * L * nu_i * nu_j
 
-    n_lag = int(round(max_lag / dt))
-    lag_samples = np.arange(-n_lag, n_lag + 1)
-    values = np.empty(lag_samples.shape[0])
-    for idx, m in enumerate(lag_samples):
-        if m >= 0:
-            prod = s_i[: L - m] * s_j[m:] if m > 0 else s_i * s_j
-        else:
-            shift = -m
-            prod = s_i[shift:] * s_j[: L - shift]
-        values[idx] = prod.sum() / norm
-
-    lags = lag_samples * dt
+    lags, products = lagged_products(s_i, s_j, dt, max_lag)
+    values = np.array([prod.sum() / norm for prod in products])
     return lags, values
 
 

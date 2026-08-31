@@ -4,7 +4,8 @@ Not SOM-sourced (unlike the rest of `asyncstate.metrics`) -- this is a standard
 reservoir-computing / population-analysis metric, added to give a concrete,
 quantitative answer to "how redundant is this population's activity" when
 comparing the paper's network against the `--reservoir` variant (see
-scripts/run_fig2.py, scripts/run_fig3.py `--reservoir` and the plan doc).
+experiments/experiment2_binary_network.py, experiments/experiment3_spiking_network.py
+`--reservoir`).
 """
 from __future__ import annotations
 

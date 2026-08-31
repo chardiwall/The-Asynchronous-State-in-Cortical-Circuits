@@ -8,21 +8,27 @@ models ended up as vectorized NumPy instead.
 
 ## Status
 
-**All model/metrics modules implemented, full test suite green.** `pytest tests/ -v`:
-29 passed. Implementation proceeded part by part (each part's tests green before the
-next), matching the dependency order:
+The repo is organized around 5 numbered **experiments** (see
+[EXPERIMENTS.md](EXPERIMENTS.md)), matching the paper's actual narrative arc rather
+than its figure numbering 1:1 (Experiments 3 and 4 both come from the paper's Fig. 3,
+split by operating mode — spiking vs. voltage-clamp).
+
+**All model/metrics modules implemented, full test suite green.** `pytest tests/ -v`.
+Implementation proceeded part by part (each part's tests green before the next),
+matching the dependency order:
 
 1. `asyncstate.calibration` + `asyncstate.metrics.*` (shared by everything downstream)
 2. `asyncstate.inputs.correlated_poisson`
-3. `asyncstate.models.fig1_feedforward_lif`
-4. `asyncstate.models.fig2_binary_network`
-5. `asyncstate.models.fig3_coba_network` (incl. the Fig. 3C-D voltage-clamp variant)
+3. `asyncstate.models.pairwise_lif` (Experiment 1)
+4. `asyncstate.models.binary_network` (Experiment 2)
+5. `asyncstate.models.coba_network` (backs Experiment 3's spiking panels and
+   Experiment 4's voltage-clamp panels)
 
 `pytest tests/ -m "not slow"` skips the slower statistical/smoke tests (full suite
-runs in ~20s either way). **`scripts/run_fig1.py`/`run_fig2.py`/`run_fig3.py` are also
+runs in ~20s either way). **`experiments/experiment{1,2,3,4}_*.py` are also
 implemented** — each sweeps its model across a config parameter grid and writes the
-corresponding Fig. 1/2/3-style plots to `results/`. See [SCRIPTS.md](SCRIPTS.md) for
-what each script's output shows, how to interpret it, and how to experiment with it.
+corresponding plots to `results/`. See [EXPERIMENTS.md](EXPERIMENTS.md) for what each
+experiment's output shows, how to interpret it, and how to experiment with it.
 
 ## Implementation backend
 
@@ -43,38 +49,45 @@ across the public API) are the natural place to swap back to `jax.lax.scan`/Brai
 
 ## What's reproduced, and what isn't
 
-| Figure | Model | Status |
-|---|---|---|
-| Fig. 1 | Feed-forward CUBA LIF pair, shared/correlated Poisson inputs | implemented + tested |
-| Fig. 2 | Binary recurrent E/I/X network, correlation-vs-N scaling | implemented + tested |
-| Fig. 3 (A-B) | Spiking COBA E/I recurrent network | implemented + tested |
-| Fig. 3 (C-D) | Voltage-clamp variant, membrane-potential CCGs | implemented, not covered by the test suite (see module docstring) |
-| Fig. 4 | In-vivo rat cortex recordings | **not reproduced** — no dataset in this repo |
+| Experiment | Paper figure | Model | Status |
+|---|---|---|---|
+| 1 — Pairwise correlation vs. shared input | Fig. 1 | `pairwise_lif` | implemented + tested |
+| 2 — Binary recurrent network decorrelation | Fig. 2 | `binary_network` | implemented + tested |
+| 3 — Spiking network raster/correlation | Fig. 3A-B | `coba_network` (spiking mode) | implemented + tested |
+| 4 — Voltage-clamp cancellation test | Fig. 3C-D | `coba_network` (voltage-clamp mode) | implemented, not covered by the test suite (see module docstring) |
+| 5 — In-vivo rat cortex recordings | Fig. 4 | none | **not implemented** — no dataset in this repo |
 
 The shared correlation/CCG analysis code (`asyncstate.metrics`) is written generically
-enough to apply to real spike-train data later if a Fig. 4-equivalent dataset is ever
-added, but no such script exists yet.
+enough to apply to real spike-train data later if an Experiment-5-equivalent dataset
+is ever added — see `experiments/experiment5_in_vivo_recordings.py` for what that
+would need.
 
 ## Parameter provenance
 
 Every numeric parameter in `configs/*.yaml` is transcribed from the paper's
 [Supporting Online Material](docs/) (`docs/Supporting Online Material.pdf`, section 2,
 "Materials and Methods") and cross-checked against the actual PDF page images, with the
-one documented exception of the Fig. 3C-D `I_app` current-injection grid: the SOM's own
-list of values is explicitly elided ("...") and isn't a clean arithmetic/geometric
-sequence, so it can't be reconstructed exactly — see the caveat comment in
-`configs/fig3_coba_network.yaml` (`voltage_clamp`) for how that grid is instead derived.
+one documented exception of the Experiment 4 (Fig. 3C-D) `I_app` current-injection
+grid: the SOM's own list of values is explicitly elided ("...") and isn't a clean
+arithmetic/geometric sequence, so it can't be reconstructed exactly — see the caveat
+comment in `configs/coba_network.yaml` (`voltage_clamp`) for how that
+grid is instead derived.
 
 ## Repo layout
 
 ```
-configs/                   one YAML per figure, all SOM-sourced parameters
+configs/                   one YAML per experiment, all SOM-sourced parameters
+                            (coba_network.yaml is shared by Experiments 3 and 4 --
+                            named after the model it parameterizes, not either
+                            experiment)
 src/asyncstate/
   calibration.py            PSP-peak-amplitude -> synaptic weight solver
   metrics/                  correlation coefficient, jitter correction, CCG (SOM 2.3)
   inputs/                   mother-train / shared-input correlated Poisson generators
-  models/                   one module per figure (fig1_*, fig2_*, fig3_*)
-scripts/                    run_fig1.py / run_fig2.py / run_fig3.py CLIs (see SCRIPTS.md)
+  models/                   one module per underlying model (pairwise_lif, binary_network,
+                             coba_network -- coba_network backs both Experiments 3 and 4)
+experiments/                experiment1-5_*.py CLIs (see EXPERIMENTS.md)
+scripts/                    explain_reservoir.py -- cross-cutting diagnostic, not an experiment
 tests/                      pytest suite, written before any implementation
 results/                    generated figures/data (gitignored)
 ```

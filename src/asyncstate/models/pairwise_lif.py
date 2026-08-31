@@ -6,7 +6,7 @@ integrate-and-fire neurons (SOM p.19, section 2.1.2, "Figure 1 (main text).").
 
 tau_m = 10 ms, theta = 20 mV, reset to 10 mV, absolute refractory 2 ms, tau_s = 5 ms.
 JE, JI are calibrated via `asyncstate.calibration.solve_synaptic_weight` to give
-+-0.75 mV EPSP/IPSP peaks (see configs/fig1_feedforward_lif.yaml).
++-0.75 mV EPSP/IPSP peaks (see configs/experiment1_pairwise_lif.yaml).
 
 Implementation note: the temporal recursion below (`_simulate_lif_trace`) is a plain
 NumPy loop rather than `jax.lax.scan`/`bp.DSRunner`. This was a deliberate, measured
@@ -32,7 +32,7 @@ from asyncstate.inputs import correlated_poisson
 
 
 @dataclass
-class Fig1Result:
+class PairwiseLifResult:
     """Plain-numpy container for one Fig. 1 simulation run."""
 
     spikes_post: list[np.ndarray]        # spike times (s), one array per post-synaptic cell
@@ -42,7 +42,7 @@ class Fig1Result:
 
 
 @dataclass
-class Fig1TraceResult:
+class PairwiseLifTraceResult:
     """Full per-cell traces for one CUBA LIF run (SOM p.19), for the illustrative
     Fig. 1C/F raster+current+voltage panels and for computing the current correlation
     `c` in panels B/E. Produced by `simulate_single_trial_traces`.
@@ -171,7 +171,7 @@ def simulate_pair_shared_fraction(
     p: float,
     config: dict,
     rng: np.random.Generator | None = None,
-) -> Fig1Result:
+) -> PairwiseLifResult:
     """Fig. 1B: a pair of post-synaptic cells, each receiving `NE` independent-rate
     Poisson inputs with a shared fraction `p` (SOM p.19: literally-shared spike trains,
     via `asyncstate.inputs.correlated_poisson.shared_and_independent_inputs`).
@@ -216,7 +216,7 @@ def simulate_pair_shared_fraction(
         )
         spikes_post.append(np.flatnonzero(spike_mask) * dt / 1000.0)
 
-    return Fig1Result(
+    return PairwiseLifResult(
         spikes_post=spikes_post,
         inputs_e=[inputs_a, inputs_b],
         inputs_i=[[], []],
@@ -229,7 +229,7 @@ def simulate_pair_input_correlation(
     config: dict,
     with_inhibition: bool,
     rng: np.random.Generator | None = None,
-) -> Fig1Result:
+) -> PairwiseLifResult:
     """Fig. 1C, E, F: a pair of post-synaptic cells receiving mother-train-correlated
     inputs at input correlation `r_in`, fixed shared fraction p=0.2. `with_inhibition`
     selects the E-only (NE=250) vs. E+I (NE=250, NI=220) case.
@@ -299,7 +299,7 @@ def simulate_pair_input_correlation(
         )
         spikes_post.append(np.flatnonzero(spike_mask) * dt / 1000.0)
 
-    return Fig1Result(
+    return PairwiseLifResult(
         spikes_post=spikes_post,
         inputs_e=[inputs_e_a, inputs_e_b],
         inputs_i=[inputs_i_a, inputs_i_b],
@@ -311,16 +311,16 @@ def simulate_single_trial_traces(
     inputs_e: list[np.ndarray],
     inputs_i: list[np.ndarray],
     config: dict,
-) -> Fig1TraceResult:
+) -> PairwiseLifTraceResult:
     """Run one post-synaptic cell's CUBA LIF dynamics given already-generated input
-    spike trains (e.g. `Fig1Result.inputs_e[k]`/`.inputs_i[k]` from
+    spike trains (e.g. `PairwiseLifResult.inputs_e[k]`/`.inputs_i[k]` from
     `simulate_pair_shared_fraction`/`simulate_pair_input_correlation`), returning the
     full membrane-potential and per-component synaptic-drive traces.
 
     This exists because the two functions above only return spike times -- enough for
     output-rate/correlation analysis, but not for the illustrative Fig. 1C/F raster +
     current + voltage panels, nor for computing the current correlation `c` in panels
-    B/E. Calling this on the same `inputs_e`/`inputs_i` a `Fig1Result` already carries
+    B/E. Calling this on the same `inputs_e`/`inputs_i` a `PairwiseLifResult` already carries
     keeps the traces consistent with that exact trial rather than re-simulating.
     """
     neuron_cfg = config["neuron"]
@@ -356,7 +356,7 @@ def simulate_single_trial_traces(
     current_I = (JI if inputs_i else 0.0) * sI_trace
     current_total = current_E - current_I
 
-    return Fig1TraceResult(
+    return PairwiseLifTraceResult(
         t_ms=np.arange(n_bins) * dt,
         V_mV=V_trace,
         current_E=current_E,

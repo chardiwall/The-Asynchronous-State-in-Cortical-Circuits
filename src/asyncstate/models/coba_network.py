@@ -16,7 +16,7 @@ refractory 2 ms (E) / 1 ms (I). Synapses: V_rev^E=V_rev^X=0 mV, V_rev^I=-80 mV;
 g_EE=2.4, g_EI=40, g_IE=4.8, g_II=40, g_EX=g_IX=5.4 nS (std = 0.5*mean per synapse);
 tau_r=1 ms, tau_d=5 ms, tau_tilde=1 ms; delays E~U[0.5,1.5] ms, I~U[0.1,0.9] ms,
 resolution 0.05 ms; connection probability p=0.2. Integration: 2nd-order Runge-Kutta,
-dt=0.05 ms in the original. See configs/fig3_coba_network.yaml for the full parameter set.
+dt=0.05 ms in the original. See configs/coba_network.yaml for the full parameter set.
 
 Implementation notes:
 - **Units.** The SOM states conductances in nS but Cm in nF, V in mV, t in ms, and
@@ -46,6 +46,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# Calibrated so a `dev`-scale network (`N_E=100` vs. the paper's `N_E=4000`) reaches
+# mean firing rates close to the paper's own reported values (~1 spk/s E, ~3.6 spk/s
+# I) despite having 40x fewer synapses per neuron at the same connection probability
+# `p`. Found by a small manual (rate vs. scale) search, not derived from first
+# principles. Both `experiments/experiment3_spiking_network.py` (spiking panels) and
+# `experiments/experiment4_voltage_clamp.py` (voltage-clamp panels) apply this same
+# factor to their `dev`-mode configs -- kept here once, rather than redeclared
+# independently in each, since it's a property of calibrating *this model* for `dev`
+# scale, not of either experiment script.
+DEV_CONDUCTANCE_SCALE = 7.0
+
 
 def _nS_to_uS(g_nS):
     """Convert a conductance from nS (SOM's unit) to uS, so that Cm[nF]/g[uS] gives a
@@ -56,7 +67,7 @@ def _nS_to_uS(g_nS):
 
 
 @dataclass
-class Fig3Result:
+class CobaNetworkResult:
     """Plain-numpy container for one Fig. 3 network simulation run."""
 
     spikes_e: list[np.ndarray]     # spike times (s), one array per recorded E neuron
@@ -212,18 +223,19 @@ def build_network(
 
     `input_p`, if given, overrides the connection probability used *only* for the
     external-input projections (`("E","X")`, `("I","X")`) -- e.g. `input_p=1.0` for a
-    dense, ESN-style input pathway (`--reservoir` in `scripts/run_fig3.py`; see the
-    plan doc for the full rationale). The per-synapse mean conductance for those two
-    projections is rescaled by `p / input_p` so the *aggregate* expected input drive
-    per neuron stays the same regardless of `input_p` -- isolating "structure of
-    input wiring" as the only manipulated variable. The recurrent projections
-    (`("E","E")`, `("E","I")`, `("I","E")`, `("I","I")`) are completely unaffected:
-    same connection probability, same conductance distribution, and -- since every
-    projection's random draws are shaped by `(N_post, N_pre)` regardless of the
-    probability/mean they're later compared against or centered on -- the exact same
-    random numbers, so recurrent connectivity/conductances/delays are bit-identical
-    whether or not `input_p` is set (see the `input_p` tests in
-    `tests/test_fig3_coba_network.py`).
+    dense, ESN-style input pathway (`--reservoir` in
+    `experiments/experiment3_spiking_network.py` /
+    `experiments/experiment4_voltage_clamp.py`). The per-synapse mean conductance for
+    those two projections is rescaled by `p / input_p` so the *aggregate* expected
+    input drive per neuron stays the same regardless of `input_p` -- isolating
+    "structure of input wiring" as the only manipulated variable. The recurrent
+    projections (`("E","E")`, `("E","I")`, `("I","E")`, `("I","I")`) are completely
+    unaffected: same connection probability, same conductance distribution, and --
+    since every projection's random draws are shaped by `(N_post, N_pre)` regardless
+    of the probability/mean they're later compared against or centered on -- the
+    exact same random numbers, so recurrent connectivity/conductances/delays are
+    bit-identical whether or not `input_p` is set (see the `input_p` tests in
+    `tests/test_coba_network.py`).
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
@@ -262,7 +274,8 @@ def simulate(
     duration_s: float,
     rng: np.random.Generator | None = None,
     input_p: float | None = None,
-) -> Fig3Result:
+    net: dict | None = None,
+) -> CobaNetworkResult:
     """Run the network built by `build_network` for `duration_s` seconds and record
     spikes (Fig. 3A-B panels).
 
@@ -270,13 +283,19 @@ def simulate(
     `None` (default) reproduces the paper's network exactly; a value like `1.0`
     builds the `--reservoir` dense-input variant. The neuron/synapse dynamics in
     `_run_network` below are completely unaffected either way.
+
+    `net`, if given, is used as-is instead of calling `build_network` (and `input_p`
+    is then ignored) -- lets a caller that already built a network for another reason
+    (e.g. `--reservoir`'s input-drive diagnostic print) reuse it here rather than
+    building an equivalent network a second time.
     """
     if rng is None:
         rng = np.random.default_rng(config.get("simulation", {}).get("seed", 0))
 
-    net = build_network(config, rng, input_p=input_p)
+    if net is None:
+        net = build_network(config, rng, input_p=input_p)
     spikes_e, spikes_i, _ = _run_network(net, config, duration_s, rng, i_app_nA=0.0, spiking_enabled=True)
-    return Fig3Result(spikes_e=spikes_e, spikes_i=spikes_i, recorded_v={}, config=config)
+    return CobaNetworkResult(spikes_e=spikes_e, spikes_i=spikes_i, recorded_v={}, config=config)
 
 
 def _run_network(
@@ -399,7 +418,7 @@ def derive_voltage_clamp_currents(config: dict) -> np.ndarray:
     steady-state relation `V_ss = VL + I_app / gL`, targeting
     `config["voltage_clamp"]["target_holding_potentials_mV"]` (anchored at the two
     reversal potentials and rest). See the caveat in
-    configs/fig3_coba_network.yaml (`voltage_clamp`) for the full rationale.
+    configs/coba_network.yaml (`voltage_clamp`) for the full rationale.
     """
     neuron = config["neuron"]
     gL_uS = _nS_to_uS(neuron["gL_nS"])
@@ -414,12 +433,12 @@ def simulate_voltage_clamp(
     n_pairs: int,
     rng: np.random.Generator | None = None,
     input_p: float | None = None,
-) -> Fig3Result:
+) -> CobaNetworkResult:
     """Fig. 3C-D: inject constant current `i_app_nA` into `n_pairs` cell pairs with the
     spiking mechanism disabled, and record their membrane potentials for the CCG
     analysis (SOM p.21: 50 s of simulated time per condition).
 
-    `recorded_v` in the returned `Fig3Result` holds the full E/I membrane-potential
+    `recorded_v` in the returned `CobaNetworkResult` holds the full E/I membrane-potential
     traces (`"E"`, `"I"`, shape `(n_steps, N_pop)`) plus `"pairs"`: `n_pairs` randomly
     sampled `(post, pre)` E-neuron index pairs (SOM p.21: "average over 450 cell pairs
     from ten different networks") for a downstream CCG analysis
@@ -441,4 +460,4 @@ def simulate_voltage_clamp(
     pairs = rng.choice(N_E, size=(n_pairs, 2), replace=True)
     recorded_v = {**recorded_v, "pairs": pairs}
 
-    return Fig3Result(spikes_e=[], spikes_i=[], recorded_v=recorded_v, config=config)
+    return CobaNetworkResult(spikes_e=[], spikes_i=[], recorded_v=recorded_v, config=config)

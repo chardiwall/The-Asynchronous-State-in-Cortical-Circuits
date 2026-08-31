@@ -27,7 +27,7 @@ opposed to BrainPy, since the Gillespie-style async update doesn't fit `bp.DSRun
 clocked-update model). The `jax`/`jaxlib` version available in this environment's
 package index (0.11.1, the newest resolvable here) showed pathological (roughly
 quadratic) wall-clock scaling with `lax.scan` sequence length on a scalar/small-state
-recursion -- see `asyncstate.models.fig1_feedforward_lif`'s module docstring for the
+recursion -- see `asyncstate.models.pairwise_lif`'s module docstring for the
 measurements that motivated this same switch there. Plain NumPy is fast enough for the
 `n_tau * 3N`-length update sequences needed here.
 """
@@ -39,7 +39,7 @@ import numpy as np
 
 
 @dataclass
-class Fig2Result:
+class BinaryNetworkResult:
     """Plain-numpy container for one Fig. 2 simulation run (recorded binary states).
 
     `simulate` only records the raw binary states, not per-neuron input currents --
@@ -47,7 +47,7 @@ class Fig2Result:
     input current to any recorded neuron post-hoc (SOM eq. 7-8), e.g.
     `states_e @ connectivity[("E","E")].T + states_i @ connectivity[("E","I")].T +
     states_x @ connectivity[("E","X")].T - theta`, without re-simulating (used by
-    `scripts/run_fig2.py` for the Fig. 2C current correlation `c`).
+    `experiments/experiment2_binary_network.py` for the Fig. 2C current correlation `c`).
     """
 
     states_e: np.ndarray        # (n_samples, N) binary array
@@ -70,8 +70,8 @@ def build_connectivity(
 
     `input_p`, if given, overrides the connection probability used *only* for the
     external-input projections (`("E","X")`, `("I","X")`) -- e.g. `input_p=1.0` for
-    a dense, ESN-style input pathway (`--reservoir` in `scripts/run_fig2.py`; see the
-    plan doc for the full rationale). The per-synapse weight for those two
+    a dense, ESN-style input pathway (`--reservoir` in
+    `experiments/experiment2_binary_network.py`). The per-synapse weight for those two
     projections is then rescaled by `p / input_p` so the *aggregate* expected input
     drive per neuron (`N * connection_prob * weight`) stays the same regardless of
     `input_p` -- isolating "structure of input wiring" as the only manipulated
@@ -81,7 +81,7 @@ def build_connectivity(
     shaped `(N, N)` regardless of the probability it's later compared against --
     the exact same random numbers, so recurrent connectivity is bit-identical
     whether or not `input_p` is set (see the `input_p` tests in
-    `tests/test_fig2_binary_network.py`).
+    `tests/test_binary_network.py`).
     """
     p = config["architecture"]["p"]
     couplings = config["couplings"]
@@ -142,7 +142,7 @@ def simulate(
     rng: np.random.Generator | None = None,
     sampling_rate: str = "instantaneous",
     input_p: float | None = None,
-) -> Fig2Result:
+) -> BinaryNetworkResult:
     """Run the asynchronous binary-network update for `n_tau` neuronal time constants
     (i.e. `n_tau * 3N` individual neuron updates), recording states at the sampling
     rate given in `config["sampling"]` (SOM p.18: SR=1 instantaneous, SR=16 lagged).
@@ -204,7 +204,7 @@ def simulate(
             states_x_rec.append(sigma_x.copy())
             times_rec.append((step + 1) / (3 * N))
 
-    return Fig2Result(
+    return BinaryNetworkResult(
         states_e=np.array(states_e_rec),
         states_i=np.array(states_i_rec),
         states_x=np.array(states_x_rec),

@@ -1,10 +1,10 @@
-"""Tests for asyncstate.models.fig2_binary_network (SOM p.18, Fig. 2 main text)."""
+"""Tests for asyncstate.models.binary_network (SOM p.18, Fig. 2 main text; Experiment 2)."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from asyncstate.models import fig2_binary_network as model
+from asyncstate.models import binary_network as model
 
 BASE_CONFIG = {
     "architecture": {"p": 0.2, "m_X": 0.1, "theta": 1.0, "tau_ms": 10.0},

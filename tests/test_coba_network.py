@@ -1,10 +1,11 @@
-"""Tests for asyncstate.models.fig3_coba_network (SOM p.20-21, Fig. 3 main text)."""
+"""Tests for asyncstate.models.coba_network (SOM p.20-21, Fig. 3 main text;
+Experiments 3 and 4)."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from asyncstate.models import fig3_coba_network as model
+from asyncstate.models import coba_network as model
 
 BASE_CONFIG = {
     "neuron": {
@@ -108,8 +109,9 @@ def test_small_network_smoke_run_produces_finite_positive_rates():
     # literal conductances this network is silent (verified: exactly 0 spikes over 1s,
     # mean subthreshold V ~6 mV below threshold) -- not what "produces finite positive
     # rates" should be testing. A conductance scale factor (found empirically in
-    # scripts/run_fig3.py, which needs the same compensation for its dev-scale run) is
-    # applied here too so this smoke test actually exercises spiking activity.
+    # experiments/experiment3_spiking_network.py, which needs the same compensation
+    # for its dev-scale run) is applied here too so this smoke test actually
+    # exercises spiking activity.
     scale = 7.0
     g_keys = ("g_EE_nS", "g_EI_nS", "g_IE_nS", "g_II_nS", "g_EX_nS", "g_IX_nS")
     rng = np.random.default_rng(0)
