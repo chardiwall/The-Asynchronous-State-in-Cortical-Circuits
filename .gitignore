@@ -212,3 +212,4 @@ pip-selfcheck.json
 # tonic dataset cache (N-MNIST/DVS Gesture, multi-GB) -- see --dataset-root
 /data/*
 !/data/.gitkeep
+/data/
